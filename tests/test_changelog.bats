@@ -187,6 +187,32 @@ make_tagged_repo() {  # prints the dir; tags v1.0.0 only
   ! grep -qF 'compare/v1.0.0...v1.0.1' <<<"$out"
 }
 
+# bump.py's release_commit_message. The CI release commit is pushed with a
+# deploy key, which (unlike GITHUB_TOKEN) starts push-triggered workflows, so
+# it must carry GitHub's skip marker. In the body: tooling matches the subject.
+release_msg() {  # release_msg <version> <ci:0|1>
+  python3 -I - "$REPO/scripts/bump.py" "$1" "$2" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("bump", sys.argv[1])
+bump = importlib.util.module_from_spec(spec); spec.loader.exec_module(bump)
+sys.stdout.write(bump.release_commit_message(sys.argv[2], ci=sys.argv[3] == "1"))
+PY
+}
+
+@test "bump.py --ci puts the skip marker in the release commit's body, not its subject" {
+  local out
+  out="$(release_msg 1.2.3 1)"
+  [ "$(head -1 <<<"$out")" = "chore(release): bump version to 1.2.3" ]
+  [ "$(sed -n 2p <<<"$out")" = "" ]
+  tail -n +3 <<<"$out" | grep -qxF '[skip ci]'
+}
+
+@test "a local release commit carries no skip marker" {
+  local out
+  out="$(release_msg 1.2.3 0)"
+  [ "$out" = "chore(release): bump version to 1.2.3" ]
+}
+
 @test "every released version's section actually has notes" {
   while read -r v; do
     [ -n "$v" ] || continue

@@ -4,21 +4,27 @@ name: auto-version
 # whenever new feature or fix commits land on main without a release.
 #
 # It also starts the release workflow for the tag it just pushed, and that
-# last step is the point of a good deal of this file. Events created with
-# the default GITHUB_TOKEN do not trigger other workflows (GitHub's guard
-# against runaway loops), so this job's `git push --follow-tags` never fired
-# release.yml's `on: push: tags`. v1.15.1, v1.16.0 and v1.16.1 were each
-# tagged by this job and none became a Release, which left Casks/hopwatch.rb
-# pointing at a DMG URL that did not exist. Nothing failed, so nothing said
-# so: the same silent drift release.yml was written to end, reopened by the
-# one path that does not use a personal credential.
+# last step is the point of a good deal of this file. When this job pushed
+# with the default GITHUB_TOKEN, the push started no workflows (GitHub's
+# guard against runaway loops), so release.yml's `on: push: tags` never
+# fired. v1.15.1, v1.16.0 and v1.16.1 were each tagged by this job and none
+# became a Release, which left Casks/hopwatch.rb pointing at a DMG URL that
+# did not exist. Nothing failed, so nothing said so.
 #
-# `workflow_dispatch` is the documented exception to that rule, so the job
-# dispatches release.yml itself. That needs `actions: write` below, and no
-# token or secret beyond the one every run already has. A tag a human pushes
-# from their own machine (.githooks/pre-push) never passes through this job,
-# so it triggers release.yml by the tag push alone and is not dispatched
-# twice.
+# The job therefore dispatches release.yml itself (`workflow_dispatch` is
+# the documented exception to that rule; it needs `actions: write` below).
+#
+# The push now uses a deploy key, not GITHUB_TOKEN: main's ruleset requires
+# a PR, GitHub Actions cannot bypass a ruleset, and a deploy key can. The
+# key (`RELEASE_DEPLOY_KEY`) lives in the `release` environment, which only
+# main may use, so neither a PR nor a fork can reach it. A deploy-key push
+# DOES start workflows, so scripts/bump.py --ci puts GitHub's skip marker in
+# the release commit's body: the push to main and the tag start nothing,
+# exactly as before, and the dispatch below stays the one way release.yml
+# runs for a tag this job made (release.yml's concurrency group also
+# serialises a second run for the same tag, should one ever start). A tag
+# a human pushes from their own machine (.githooks/pre-push) never passes
+# through this job and triggers release.yml by the tag push alone.
 
 on:
   push:
@@ -40,6 +46,9 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     if: "!startsWith(github.event.head_commit.message, 'chore(release):')"
+    # Holds RELEASE_DEPLOY_KEY; its branch policy admits main only. This job
+    # runs only on `push: branches: [main]`, so the policy never refuses it.
+    environment: release
     permissions:
       contents: write
       # To dispatch release.yml after the tag is pushed (see the header).
@@ -53,6 +62,9 @@ jobs:
           ref: main
           fetch-depth: 0
           fetch-tags: true
+          # Push with the deploy key (see the header). checkout persists it,
+          # so the plain `git push origin` below goes over SSH with this key.
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -63,10 +75,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          # --ci puts the skip marker in the release commit's body.
           python3 scripts/bump.py --ci
 
       - name: Push Version Bump and Tag, then start the Release
         env:
+          # For the `gh workflow run` dispatch only; the push uses the key.
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -80,8 +94,8 @@ jobs:
             # to the release workflow.
             git push --atomic origin HEAD:main "refs/tags/$head_tag"
 
-            # A push made with GITHUB_TOKEN does not trigger release.yml's
-            # tag trigger, so start it explicitly. See the header. A failure
+            # The skip marker keeps the tag push from triggering release.yml,
+            # so start it explicitly. See the header. A failure
             # here is meant to turn the run red: a tag with no Release is
             # exactly what this step exists to prevent.
             echo "Dispatching release.yml for $head_tag"
