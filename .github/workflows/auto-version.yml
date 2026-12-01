@@ -41,6 +41,7 @@ jobs:
     # only python3, git and gh, all on the runner host's PATH, so it does
     # not need a macOS machine. bats.yml and release.yml do, and stay hosted.
     runs-on: [self-hosted, linux, x64, vps]
+    timeout-minutes: 30
     if: "!startsWith(github.event.head_commit.message, 'chore(release):')"
     permissions:
       contents: write

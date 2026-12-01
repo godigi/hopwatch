@@ -68,6 +68,38 @@ setup() {
   [ "$(cat "$BATS_TEST_TMPDIR/before-ping")" = "||0|0" ]
 }
 
+@test "new network clears stale tier readings, rules, and streaks" {
+  _mon_probe_link() {
+    MON_LINK_UP=1 MON_NETWORK_ID="network-$MON_SEQ"
+  }
+  _mon_probe_gateway() {
+    if [ "$MON_SEQ" -eq 1 ]; then
+      printf '%s|%s|%s|%s|%s|%s\n' \
+        "$MON_CONN_STREAK" "$MON_DNS_STREAK" "$MON_TCP_OK" \
+        "$MON_DNS_OK" "$MON_PREV_RULES" "$MON_PREV_PUB_IPV4" \
+        > "$BATS_TEST_TMPDIR/before-ping-stale"
+    fi
+  }
+  _mon_emit() {
+    MON_CONN_STREAK=3 MON_DNS_STREAK=3
+    MON_TCP_OK=1 MON_DNS_OK=0
+    MON_PREV_RULES="D1 TCP-1 "
+    MON_PREV_PUB_IPV4="198.51.100.1"
+  }
+  local probe
+  for probe in vpn internet web dns tcp wifi_signal browser public; do
+    eval "_mon_probe_$probe() { :; }"
+  done
+  _mon_rules() { :; }
+  _mon_snapshot_prev() { :; }
+  _mon_sleep() { :; }
+  MON_STOP=0 MON_PAUSED=0 MON_SEQ=0 MONITOR_COUNT=2
+  MONITOR_FAST_INTERVAL=0 MONITOR_DEGRADED_INTERVAL=0
+  MONITOR_MEDIUM_INTERVAL=60 MONITOR_SLOW_INTERVAL=300
+  monitor_run
+  [ "$(cat "$BATS_TEST_TMPDIR/before-ping-stale")" = "0|0||||" ]
+}
+
 @test "resume refreshes all probe tiers before emitting reused connection data" {
   _mon_probe_link() { MON_LINK_UP=1 MON_NETWORK_ID="same-network"; }
   _mon_emit() {
@@ -122,7 +154,8 @@ reset_state() {
   MON_LINK_UP=1 MON_IFACE_TYPE=wifi MON_GATEWAY=192.168.1.1
   MON_GW_LOSS=0 MON_GW_RTT=3 MON_INET_LOSS="" MON_INET_LOSS_ALT="" MON_INET_RTT=""
   MON_GW_HIST="" MON_INET_HIST="" MON_INET_HIST_ALT=""
-  MON_WIFI_RSSI="" MON_WIFI_SNR=""
+  MON_GW_LAST_LOSS="" MON_INET_LAST_LOSS="" MON_INET_LAST_LOSS_ALT=""
+  MON_WIFI_RSSI="" MON_WIFI_SNR="" MON_WIFI_TX_RATE=""
   MON_DNS_OK=1 MON_TCP_OK=1 MON_PUBLIC_OK=1 MON_CAPTIVE=0
   MON_DNS_LOCAL_FAIL="" DNS_LOCAL_FAIL=0
   MON_WEB_OK="" MON_MEASUREMENT_STATE="unknown"
@@ -132,7 +165,7 @@ reset_state() {
   _mon_conn_reset
   _mon_hog_reset
   # scanner side
-  GATEWAY=192.168.1.1 IS_WIFI=1 GW_LOSS=0 WIFI_RSSI="" WIFI_SNR=""
+  GATEWAY=192.168.1.1 IS_WIFI=1 GW_LOSS=0 WIFI_RSSI="" WIFI_SNR="" WIFI_TX=""
   DNS_OK=1 DNS_LINES="x|y|z|OK" PUBLIC_OK=1 PUBLIC_CHECKED=1
   TCP_REACH_ANY_OK=1 VPN_ACTIVE=0 CAPTIVE_PORTAL=0
   IPV6_AVAILABLE=0 MTU_EFFECTIVE="" MTR_FIRST_LOSSY_HOP=""
@@ -160,7 +193,7 @@ monitor_rules_here() {
 # reach. Everything the monitor cannot measure (NT-1, DI-*, DH-1, BL-1,
 # M1, MT1, V6-1, B1/B2, WS-1, WD-1) is scan-only by design and must not be
 # claimed by the stream.
-MONITOR_VOCABULARY='^(N1|G1|G2|G3|P1|P2|D1|CONN-1|HOG-1|SOCK-1|TCP-1|VPN-1|L1|L2|ICMP-1)$'
+MONITOR_VOCABULARY='^(N1|N1c|G1|G2|G3|P1|P2|D1|CONN-1|HOG-1|SOCK-1|TCP-1|VPN-1|L1|L2|ICMP-1|W4)$'
 
 scanner_rules() {
   . "$REPO/lib/diagnosis.sh"
@@ -290,6 +323,7 @@ scanner_rules() {
 @test "parity: gateway loss with one internet target lossy and one clean is still TCP-1 on both" {
   reset_state
   MON_GW_LOSS=58 GW_LOSS=58 MON_INET_LOSS=60 MON_INET_LOSS_ALT=0 INET_LOSS=60 INET_LOSS_ALT=0
+  _mon_rules
   monitor_rules_here; local m="$MON_RULES_SORTED"
   reset_state
   MON_GW_LOSS=58 GW_LOSS=58 MON_INET_LOSS=60 MON_INET_LOSS_ALT=0 INET_LOSS=60 INET_LOSS_ALT=0
@@ -343,6 +377,27 @@ scanner_rules() {
   [ "$m" = "$(scanner_rules)" ]
   [[ "$m" == *"G2"* ]] || return 1
   [[ "$m" != *"TCP-1"* ]] || return 1
+}
+
+@test "transient TCP-1 does not fire on fast-tier gateway loss when TCP was not refreshed" {
+  # During interface handshake or drop, gateway loss jumps to 100 on a fast cycle.
+  # TCP-1 must not fire using stale MON_TCP_OK=1 from a past cycle; G2 fires instead.
+  reset_state
+  MON_GW_LOSS=100 MON_TCP_OK=1 MON_REFRESHED="fast " MON_PREV_RULES=""
+  _mon_rules
+  [[ " $MON_RULES " != *" TCP-1 "* ]]
+  [[ " $MON_RULES " == *" G2 "* ]]
+  [ "$MON_SEVERITY" = "critical" ]
+}
+
+@test "TCP-1 holds across fast cycles once confirmed on medium tier" {
+  # On an ICMP-filtering network where TCP-1 already fired, it continues holding
+  # on fast cycles where TCP is not re-probed.
+  reset_state
+  MON_GW_LOSS=100 MON_TCP_OK=1 MON_REFRESHED="fast " MON_PREV_RULES="TCP-1 "
+  _mon_rules
+  [[ " $MON_RULES " == *" TCP-1 "* ]]
+  [[ " $MON_RULES " != *" G2 "* ]]
 }
 
 @test "an ICMP-filtering network is not a critical severity" {
@@ -647,13 +702,38 @@ PY
 
 @test "parity: no default route is N1 on both" {
   # LINK_UP is deliberately left at its zero default: this is the
-  # "nothing joined" case. The joined-but-routeless case is N1c, which is
-  # scan-only — the monitor has no lib/linkstate.sh view — and so is
-  # outside MONITOR_VOCABULARY by design.
+  # "nothing joined" case. The joined-but-routeless case is N1c, checked in
+  # the next test.
   reset_state; MON_LINK_UP=0 GATEWAY=""
   local m; m="$(monitor_rules)"; reset_state; MON_LINK_UP=0 GATEWAY=""
   [ "$m" = "$(scanner_rules)" ]
   [ "$m" = "N1 " ]
+}
+
+@test "parity: joined with an address and no default route is N1c on both, not N1" {
+  # The scanner knows it is joined from lib/linkstate.sh. The monitor knows
+  # it from the address _mon_probe_offline reads off the Wi-Fi device, which
+  # it used to throw away: with no route there is no interface to ask, so the
+  # address stayed empty and the stream said N1, "nothing joined", over a
+  # Mac that was joined and holding a lease.
+  reset_state; MON_LINK_UP=0 MON_OFFLINE_REASON=no-route MON_LOCAL_IP=192.168.1.20 \
+    MON_GATEWAY="" MON_DOWN_SINCE_EPOCH=0
+  GATEWAY="" LINK_UP=1 IS_WIFI=1
+  local m; m="$(monitor_rules)"
+  [ "$m" = "N1c " ] || { echo "monitor: '$m'"; return 1; }
+  [ "$m" = "$(scanner_rules)" ]
+}
+
+@test "_mon_probe_offline keeps the address it read, so a joined but routeless Mac is N1c" {
+  networksetup() { printf 'Wi-Fi Power (en0): On\n'; }
+  ifconfig() { printf 'en0: flags=8863<UP>\n\tinet 192.168.1.20 netmask 0xffffff00\n\tstatus: active\n'; }
+  reset_state; MON_LINK_UP=0 MON_GATEWAY="" MON_LOCAL_IP="" MON_SSID="" MON_DOWN_SINCE_EPOCH=0
+  _mon_probe_offline
+  [ "$MON_OFFLINE_REASON" = "no-route" ]
+  [ "$MON_LOCAL_IP" = "192.168.1.20" ] || { echo "ip='$MON_LOCAL_IP'"; return 1; }
+  local m; m="$(monitor_rules)"
+  [[ "$m" == *"N1c"* ]] || { echo "rules: $m"; return 1; }
+  [[ " $m" != *" N1 "* ]] || { echo "rules: $m"; return 1; }
 }
 
 @test "the monitor claims no rule the scanner cannot also produce" {
@@ -944,17 +1024,17 @@ assert up["status"]["measurement"] == "measured", up["status"]
 assert down["link"]["up"] is False
 assert down["status"]["measurement"] == "link-down", down["status"]
 assert down["status"]["rules"] == ["N1"], down["status"]
-assert down["gateway"] == {"loss_pct": None, "rtt_avg_ms": None, "rtt_jitter_ms": None}, down["gateway"]
-assert down["internet"] == {"loss_pct": None, "rtt_avg_ms": None, "rtt_jitter_ms": None}, down["internet"]
+assert down["gateway"] == {"loss_pct": None, "last_probe_loss_pct": None, "rtt_avg_ms": None, "rtt_jitter_ms": None}, down["gateway"]
+assert down["internet"] == {"loss_pct": None, "loss_pct_alt": None, "last_probe_loss_pct": None, "rtt_avg_ms": None, "rtt_jitter_ms": None}, down["internet"]
 assert down["jitter_ms"] is None, down["jitter_ms"]
 assert down["dns"]["ok"] is None and down["dns"]["resolver"] is None \
     and down["dns"]["elapsed_ms"] is None and down["dns"]["local_fail"] is None, down["dns"]
 assert down["tcp"] == {"any_ok": None, "targets": []}, down["tcp"]
-assert down["wifi"] == {"rssi": None, "noise": None, "snr": None, "channel": None}, down["wifi"]
+assert down["wifi"] == {"rssi": None, "noise": None, "snr": None, "channel": None, "tx_rate": None}, down["wifi"]
 # The old network's public identity is not this (absent) network's.
 assert down["public"] == {"ok": None, "ip": None, "isp": None, "asn": None,
                           "city": None, "country": None, "country_iso": None,
-                          "captive_portal": None}, down["public"]
+                          "captive_portal": None, "captive_portal_url": None}, down["public"]
 PY
 }
 
@@ -1381,6 +1461,58 @@ assert ch[0]['summary'] == 'Public IP changed'
   printf '%s' "$output" | python3 -c "
 import json,sys
 assert 'changes' not in json.load(sys.stdin)
+"
+}
+
+@test "monitor_sample: dual-stack address family toggle on same network does not flap public-ip-changed" {
+  # Toggling from IPv4 to IPv6 on same ISP/CC/SSID without prior IPv6 does not emit change
+  run emit NETDIAG_MON_HAVE_PREV=1 \
+           NETDIAG_MON_PUB_IP="2a02:587:2100::1" NETDIAG_MON_PREV_PUB_IP="2.84.1.90" \
+           NETDIAG_MON_PUB_ISP="OTEnet" NETDIAG_MON_PREV_PUB_ISP="OTEnet" \
+           NETDIAG_MON_PUB_CC="GR" NETDIAG_MON_PREV_PUB_CC="GR" \
+           NETDIAG_MON_SSID="Home" NETDIAG_MON_PREV_SSID="Home"
+  printf '%s' "$output" | python3 -c "
+import json,sys
+assert 'changes' not in json.load(sys.stdin)
+"
+
+  # Toggling back to known IPv4 does not emit change
+  run emit NETDIAG_MON_HAVE_PREV=1 \
+           NETDIAG_MON_PUB_IP="2.84.1.90" NETDIAG_MON_PREV_PUB_IP="2a02:587:2100::1" \
+           NETDIAG_MON_PREV_PUB_IPV4="2.84.1.90" NETDIAG_MON_PREV_PUB_IPV6="2a02:587:2100::1" \
+           NETDIAG_MON_PUB_ISP="OTEnet" NETDIAG_MON_PREV_PUB_ISP="OTEnet" \
+           NETDIAG_MON_PUB_CC="GR" NETDIAG_MON_PREV_PUB_CC="GR" \
+           NETDIAG_MON_SSID="Home" NETDIAG_MON_PREV_SSID="Home"
+  printf '%s' "$output" | python3 -c "
+import json,sys
+assert 'changes' not in json.load(sys.stdin)
+"
+
+  # Real change within the IPv4 family on the same network does emit change
+  run emit NETDIAG_MON_HAVE_PREV=1 \
+           NETDIAG_MON_PUB_IP="2.84.1.99" NETDIAG_MON_PREV_PUB_IP="2a02:587:2100::1" \
+           NETDIAG_MON_PREV_PUB_IPV4="2.84.1.90" NETDIAG_MON_PREV_PUB_IPV6="2a02:587:2100::1" \
+           NETDIAG_MON_PUB_ISP="OTEnet" NETDIAG_MON_PREV_PUB_ISP="OTEnet" \
+           NETDIAG_MON_PUB_CC="GR" NETDIAG_MON_PREV_PUB_CC="GR" \
+           NETDIAG_MON_SSID="Home" NETDIAG_MON_PREV_SSID="Home"
+  printf '%s' "$output" | python3 -c "
+import json,sys
+ch = json.load(sys.stdin)['changes']
+assert len(ch) == 1, ch
+assert ch[0]['id'] == 'public-ip-changed'
+assert ch[0]['from'] == '2.84.1.90' and ch[0]['to'] == '2.84.1.99'
+"
+
+  # Address family change across different networks (e.g. Wi-Fi SSID change) DOES emit change
+  run emit NETDIAG_MON_HAVE_PREV=1 \
+           NETDIAG_MON_PUB_IP="2a02:587:2100::1" NETDIAG_MON_PREV_PUB_IP="2.84.1.90" \
+           NETDIAG_MON_PUB_ISP="OTEnet" NETDIAG_MON_PREV_PUB_ISP="OTEnet" \
+           NETDIAG_MON_PUB_CC="GR" NETDIAG_MON_PREV_PUB_CC="GR" \
+           NETDIAG_MON_SSID="Cafe" NETDIAG_MON_PREV_SSID="Home"
+  printf '%s' "$output" | python3 -c "
+import json,sys
+ch = json.load(sys.stdin)['changes']
+assert any(c['id'] == 'public-ip-changed' and c['from'] == '2.84.1.90' and c['to'] == '2a02:587:2100::1' for c in ch)
 "
 }
 
@@ -2275,6 +2407,29 @@ except Exception:
     echo "a genuine gap was not reported on the cycle that saw it:"; echo "$output"; return 1; }
   printf '%s\n' "$output" | grep -qx 'emit paused=1 gap=\[\]' || {
     echo "the pause marker repeated the previous gap:"; echo "$output"; return 1; }
+}
+
+@test "monitor: pause announcement preserves previous rules and clears no rules" {
+  local probe
+  for probe in link vpn gateway internet web dns tcp wifi_signal browser public; do
+    eval "_mon_probe_$probe() { :; }"
+  done
+  _mon_rules() { MON_RULES="CONN-1"; MON_CLEARABLE_RULES="CONN-1"; }
+  _mon_sleep() { :; }
+  _mon_emit() {
+    printf 'emit paused=%s rules=[%s] clearable=[%s]\n' "$MON_PAUSED" "$MON_RULES" "$MON_CLEARABLE_RULES"
+    case "$MON_PAUSED" in
+      0) MON_PAUSED=1 ;;
+      *) MON_STOP=1 ;;
+    esac
+  }
+  MON_PAUSED=0 MON_STOP=0 MON_SEQ=0 MONITOR_COUNT=0 MON_LINK_UP=1
+  run monitor_run
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qx 'emit paused=0 rules=\[CONN-1\] clearable=\[CONN-1\]' || {
+    echo "active sample rules mismatch:"; echo "$output"; return 1; }
+  printf '%s\n' "$output" | grep -qx 'emit paused=1 rules=\[CONN-1\] clearable=\[\]' || {
+    echo "paused sample did not preserve rules or failed to empty clearable:"; echo "$output"; return 1; }
 }
 
 @test "monitor: gap_s reaches the emitted sample" {
@@ -3208,4 +3363,299 @@ assert a == {'reason': 'no-address', 'rule': 'DH-3', 'attempt': 2, 'max_attempts
   MONITOR_MEDIUM_INTERVAL=60 MONITOR_SLOW_INTERVAL=300
   monitor_run
   [ "$(cat "$BATS_TEST_TMPDIR/verdicts")" = $'1|no-address\n2|\n3|' ]
+}
+
+@test "monitor_sample: single-resolver critical burst does not override healthy secondary resolver" {
+  run emit NETDIAG_MON_GW_RTT=12 NETDIAG_MON_GW_LOSS=0 NETDIAG_MON_GW_JITTER=4 \
+           NETDIAG_MON_INET_RTT=42 NETDIAG_MON_INET_LOSS=94 NETDIAG_MON_INET_LOSS_ALT=5 \
+           NETDIAG_MON_INET_JITTER=14 NETDIAG_MON_LOSS_CRIT_PCT=20
+  printf '%s' "$output" | python3 -c "
+import json, sys
+s = json.load(sys.stdin)
+assert s['internet']['loss_pct'] == 5.0, s['internet']
+assert s['jitter_ms'] == 14.0, s['jitter_ms']
+"
+}
+
+@test "monitor_sample: critical loss agreed by both resolvers keeps primary reading and max jitter includes gateway" {
+  run emit NETDIAG_MON_GW_RTT=91 NETDIAG_MON_GW_LOSS=0 NETDIAG_MON_GW_JITTER=61 \
+           NETDIAG_MON_INET_RTT=60 NETDIAG_MON_INET_LOSS=42 NETDIAG_MON_INET_LOSS_ALT=38 \
+           NETDIAG_MON_INET_JITTER=24 NETDIAG_MON_LOSS_CRIT_PCT=20
+  printf '%s' "$output" | python3 -c "
+import json, sys
+s = json.load(sys.stdin)
+assert s['internet']['loss_pct'] == 42.0, s['internet']
+assert s['jitter_ms'] == 61.0, s['jitter_ms']
+"
+}
+
+@test "critical loss recovering to moderate loss keeps confirmation streak primed for L2 and G3" {
+  reset_state
+  MON_GW_LOSS=0 MON_INET_LOSS=30 MON_INET_LOSS_ALT=28 MON_INET_LOSS_STREAK=0
+  _mon_rules
+  [[ " $MON_RULES " == *" L1 "* ]]
+  [ "$MON_INET_LOSS_STREAK" -eq "$THRESH_MON_LOSS_CONFIRM_CYCLES" ]
+
+  MON_PREV_RULES="$MON_RULES" MON_INET_LOSS=10 MON_INET_LOSS_ALT=10
+  _mon_rules
+  [[ " $MON_RULES " == *" L2 "* ]]
+  [ "$MON_SEVERITY" = "warn" ]
+
+  reset_state
+  MON_GW_LOSS=30 MON_INET_LOSS=30 MON_INET_LOSS_ALT=30 MON_GW_LOSS_STREAK=0
+  _mon_rules
+  [[ " $MON_RULES " == *" G2 "* ]]
+  [ "$MON_GW_LOSS_STREAK" -eq "$THRESH_MON_LOSS_CONFIRM_CYCLES" ]
+
+  MON_PREV_RULES="$MON_RULES" MON_GW_LOSS=10
+  _mon_rules
+  [[ " $MON_RULES " == *" G3 "* ]]
+  [ "$MON_SEVERITY" = "warn" ]
+}
+
+@test "parity: Wi-Fi transmit rate collapse produces W4 on both and clears on recovery" {
+  reset_state
+  MON_IFACE_TYPE=wifi MON_WIFI_RSSI=-60 MON_WIFI_TX_RATE=34
+  IS_WIFI=1 WIFI_RSSI=-60 WIFI_TX=34
+  local m; m="$(monitor_rules)"
+  reset_state; IS_WIFI=1 WIFI_RSSI=-60 WIFI_TX=34
+  [ "$m" = "$(scanner_rules)" ]
+  [[ "$m" == *"W4"* ]] || return 1
+
+  reset_state
+  MON_IFACE_TYPE=wifi MON_WIFI_RSSI=-60 MON_WIFI_TX_RATE=34
+  _mon_rules
+  [[ " $MON_RULES " == *" W4 "* ]]
+  MON_PREV_RULES="$MON_RULES" MON_WIFI_TX_RATE=400
+  _mon_rules
+  [[ " $MON_RULES " != *" W4 "* ]]
+  [[ " $MON_CLEARABLE_RULES " == *" W4 "* ]]
+}
+
+@test "monitor_sample: emits last_probe_loss_pct, loss_pct_alt, and wifi.tx_rate" {
+  local gw_last inet_last
+  gw_last="$(_mon_last_probe_loss_from_hist "10:1 10:0 10:0")"
+  inet_last="$(_mon_last_probe_loss_from_hist "20:2 20:0")"
+  [ "$gw_last" = "0" ]
+  [ "$inet_last" = "0" ]
+
+  run emit NETDIAG_MON_IFACE_TYPE=wifi \
+           NETDIAG_MON_GW_LOSS=10 NETDIAG_MON_GW_LAST_LOSS="$gw_last" NETDIAG_MON_GW_RTT=5 \
+           NETDIAG_MON_INET_LOSS=5 NETDIAG_MON_INET_LAST_LOSS="$inet_last" \
+           NETDIAG_MON_INET_LOSS_ALT=0 NETDIAG_MON_INET_LAST_LOSS_ALT=0 \
+           NETDIAG_MON_INET_RTT=30 NETDIAG_MON_WIFI_RSSI=-65 NETDIAG_MON_WIFI_TX_RATE=36
+  printf '%s' "$output" | python3 -c "
+import json, sys
+s = json.load(sys.stdin)
+assert s['gateway']['loss_pct'] == 10.0, s['gateway']
+assert s['gateway']['last_probe_loss_pct'] == 0.0, s['gateway']
+assert s['internet']['loss_pct'] == 5.0, s['internet']
+assert s['internet']['loss_pct_alt'] == 0.0, s['internet']
+assert s['internet']['last_probe_loss_pct'] == 0.0, s['internet']
+assert s['wifi']['tx_rate'] == 36, s['wifi']
+"
+}
+
+
+# ── A refresh request is acted on, wherever in the cycle it lands ────────
+
+# Real _mon_sleep, deliberately: the bug was in what it did with the flag, so
+# a stub for it cannot see the bug. The flag is raised inside cycle 1's
+# gateway probe, as a SIGALRM or SIGUSR2 mid-cycle would raise it. Before the
+# fix _mon_sleep consumed it, cycle 2 found nothing due, and went out with no
+# probes at all.
+@test "a refresh requested mid-cycle refreshes every tier on the next pass" {
+  local probe
+  for probe in vpn internet web dns tcp wifi_signal browser public; do
+    eval "_mon_probe_$probe() { :; }"
+  done
+  _mon_probe_link() { MON_LINK_UP=1 MON_NETWORK_ID=same MON_IFACE_TYPE=wifi; }
+  _mon_probe_gateway() { [ "$MON_SEQ" -ne 0 ] || MON_REFRESH_REQUESTED=1; }
+  _mon_emit() { printf '%s|%s\n' "$MON_SEQ" "$MON_REFRESHED" >> "$BATS_TEST_TMPDIR/cycles"; }
+  _mon_rules() { :; }
+  _mon_snapshot_prev() { :; }
+  MON_STOP=0 MON_PAUSED=0 MON_SEQ=0 MONITOR_COUNT=2 MON_REFRESH_REQUESTED=0
+  MONITOR_FAST_INTERVAL=30 MONITOR_DEGRADED_INTERVAL=30
+  MONITOR_MEDIUM_INTERVAL=60 MONITOR_SLOW_INTERVAL=300
+  local t0=$SECONDS
+  monitor_run
+  [ $((SECONDS - t0)) -lt 10 ] || { echo "slept out the cadence"; return 1; }
+  [ "$(sed -n 1p "$BATS_TEST_TMPDIR/cycles")" = "1|fast medium slow " ]
+  [ "$(sed -n 2p "$BATS_TEST_TMPDIR/cycles")" = "2|fast medium slow " ] \
+    || { cat "$BATS_TEST_TMPDIR/cycles"; return 1; }
+}
+
+@test "a cycle that probed nothing does not advance the wedged-gateway streak" {
+  # _mon_auto_reconnect counts consecutive samples. An iteration with no
+  # probe is not a sample: counting it let the streak reach the threshold
+  # on stale readings, and the app would have power-cycled the radio.
+  local probe
+  for probe in vpn internet web dns tcp wifi_signal browser public; do
+    eval "_mon_probe_$probe() { :; }"
+  done
+  _mon_probe_link() { MON_LINK_UP=1 MON_NETWORK_ID=same MON_IFACE_TYPE=wifi; }
+  _mon_probe_gateway() { MON_GW_LOSS=100; MON_WIFI_RSSI=-50; }
+  _mon_rules() { MON_RULES="G2 "; }
+  _mon_emit() { :; }
+  _mon_snapshot_prev() { :; }
+  _mon_sleep() { :; }
+  MON_STOP=0 MON_PAUSED=0 MON_SEQ=0 MONITOR_COUNT=$((THRESH_AUTORECONNECT_WEDGED_SAMPLES + 2))
+  MON_AR_WEDGED_STREAK=0 MON_AR_WEDGED_FIRED=0 MON_REFRESH_REQUESTED=0
+  MONITOR_FAST_INTERVAL=1000 MONITOR_DEGRADED_INTERVAL=1000
+  MONITOR_MEDIUM_INTERVAL=60 MONITOR_SLOW_INTERVAL=300
+  monitor_run
+  [ "$MON_AR_WEDGED_STREAK" -eq 1 ] || { echo "streak=$MON_AR_WEDGED_STREAK"; return 1; }
+  [ "$MON_AR_WEDGED_FIRED" -eq 0 ]
+  [ -z "$MON_AR_REASON" ]
+}
+
+# ── A trapped signal mid-probe is not a probe failure ────────────────────
+
+@test "_mon_wait_pid keeps waiting when a trapped signal interrupts the wait" {
+  local me=$BASHPID pid
+  trap 'MON_REFRESH_REQUESTED=1' USR2
+  sleep 1 &
+  pid=$!
+  ( sleep 0.3; kill -USR2 "$me" ) &
+  _mon_wait_pid "$pid"
+  trap - USR2
+  [ "$MON_WAIT_RC" -eq 0 ] || { echo "rc=$MON_WAIT_RC"; return 1; }
+  ! kill -0 "$pid" 2>/dev/null || { echo "probe still running"; return 1; }
+}
+
+@test "_mon_wait_pid returns the probe's own status, including one above 128" {
+  ( exit 3 ) & _mon_wait_pid "$!"
+  [ "$MON_WAIT_RC" -eq 3 ]
+  ( exit 130 ) & _mon_wait_pid "$!"
+  [ "$MON_WAIT_RC" -eq 130 ]
+}
+
+@test "a signal during the TCP probe is not a failed connection" {
+  local me=$BASHPID
+  nc() { sleep 1; return 0; }
+  trap 'MON_REFRESH_REQUESTED=1' USR2
+  MON_LINK_UP=1
+  ( sleep 0.3; kill -USR2 "$me" ) &
+  _mon_probe_tcp
+  trap - USR2
+  [ "$MON_TCP_OK" = "1" ] || { echo "ok='$MON_TCP_OK' lines='$MON_TCP_LINES'"; return 1; }
+  [[ "$MON_TCP_LINES" == "1.1.1.1|443|1|"* ]] || { echo "$MON_TCP_LINES"; return 1; }
+}
+
+@test "a signal during the internet probe keeps the reading and the loss window" {
+  local me=$BASHPID
+  # The primary target answers after the signal and the alternate before it,
+  # so the first wait is the one a signal cuts short while its probe is
+  # still running.
+  ping() {
+    case "$*" in *1.1.1.1*) sleep 1.5 ;; *) sleep 0.5 ;; esac
+    printf -- '--- x ping statistics ---\n%s packets transmitted, %s packets received, 0.0%% packet loss\nround-trip min/avg/max/stddev = 1.0/2.0/3.0/0.5 ms\n' \
+      "$MONITOR_INET_PING_COUNT" "$MONITOR_INET_PING_COUNT"
+  }
+  MONITOR_INET_PING_COUNT=5
+  trap 'MON_REFRESH_REQUESTED=1' USR2
+  MON_LINK_UP=1 MON_INET_HIST="" MON_INET_HIST_ALT=""
+  ( sleep 0.3; kill -USR2 "$me" ) &
+  _mon_probe_internet
+  trap - USR2
+  [ "$MON_INET_LOSS" = "0" ] || { echo "loss='$MON_INET_LOSS'"; return 1; }
+  [ -n "$MON_INET_HIST" ] || { echo "loss window was wiped"; return 1; }
+  [ -n "$MON_INET_HIST_ALT" ]
+}
+
+# ── WJ-1 and the automatic reconnect are about Wi-Fi ─────────────────────
+
+@test "WJ-1 does not fire when the link that dropped was wired" {
+  reset_state
+  MON_LINK_UP=0 MON_OFFLINE_REASON=wifi-not-joined MON_GATEWAY=""
+  MON_DOWN_SINCE_EPOCH=$((EPOCHSECONDS - THRESH_WIFI_REJOIN_GRACE_S - 30))
+  MON_ID_IFACE_TYPE=wifi
+  [[ " $(monitor_rules)" == *" WJ-1 "* ]] || { echo "no WJ-1 on wifi"; return 1; }
+  MON_ID_IFACE_TYPE=wired
+  [[ " $(monitor_rules)" != *" WJ-1 "* ]] || { echo "WJ-1 on wired"; return 1; }
+  [[ " $(monitor_rules)" == *" N1 "* ]]
+  # Held type gone (identity hold expired): the last link-up cycle says.
+  MON_ID_IFACE_TYPE="" MON_LAST_LINK_TYPE=wired
+  [[ " $(monitor_rules)" != *" WJ-1 "* ]] || { echo "WJ-1 after hold expiry"; return 1; }
+  # Unknown stays unknown: nothing was looked at, so nothing is claimed.
+  MON_LAST_LINK_TYPE=""
+  [[ " $(monitor_rules)" == *" WJ-1 "* ]] || { echo "unknown type lost WJ-1"; return 1; }
+}
+
+@test "the automatic Wi-Fi reconnect is not warranted by a wired link drop" {
+  local now=$EPOCHSECONDS
+  reset_state
+  MON_LINK_UP=0 MON_PAUSED=0 MON_OFFLINE_REASON=wifi-not-joined
+  MON_OFFLINE_PRECURSOR=router-unreachable MON_RULES="N1 WJ-1 "
+  MON_AR_WJ_SINCE=$((now - THRESH_WIFI_REJOIN_GRACE_S - 5)) MON_AR_WJ_FIRED=0
+  MON_AR_RADIO_TOUCHED=0 MON_AR_DHCP_TRIES=0 MON_AR_DHCP_LAST=0
+  MON_ID_IFACE_TYPE=wired
+  _mon_auto_reconnect "$now"
+  [ -z "$MON_AR_REASON" ] || { echo "reason=$MON_AR_REASON"; return 1; }
+  [ "$MON_AR_WJ_SINCE" -eq 0 ]
+  # The Wi-Fi path is unchanged.
+  MON_ID_IFACE_TYPE=wifi MON_AR_WJ_SINCE=$((now - THRESH_WIFI_REJOIN_GRACE_S - 5))
+  _mon_auto_reconnect "$now"
+  [ "$MON_AR_REASON" = "wifi-dropped" ] || { echo "reason='$MON_AR_REASON'"; return 1; }
+}
+
+# ── Leaving a network ends what was firing on it ─────────────────────────
+
+@test "monitor_sample: the journal closes the rules of the network that was left, on that network" {
+  local journal="$BATS_TEST_TMPDIR/left.jsonl"
+  run emit NETDIAG_MON_JOURNAL="$journal" NETDIAG_MON_HAVE_PREV=1 \
+           NETDIAG_MON_NETWORK_ID='wifi:mac=bb' NETDIAG_MON_NETWORK_LABEL='Cafe' \
+           NETDIAG_MON_MEASUREMENT_STATE=measured \
+           NETDIAG_MON_RULES='' NETDIAG_MON_PREV_RULES='' \
+           NETDIAG_MON_LEFT_NETWORK='wifi:mac=aa' NETDIAG_MON_LEFT_LABEL='Home' \
+           NETDIAG_MON_LEFT_RULES='P2 N1 '
+  [ "$status" -eq 0 ]
+  python3 - "$journal" "$output" <<'PY'
+import json, sys
+events = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+cleared = {e["from"]: e for e in events if e["kind"] == "rule-cleared"}
+assert sorted(cleared) == ["N1", "P2"], events
+for e in cleared.values():
+    assert e["network"] == "wifi:mac=aa" and e["network_label"] == "Home", e
+    assert e["to"] is None, e
+# Only the journal learns of it: the stream's own change list is the diff
+# against the new network, which has nothing to clear.
+sample = json.loads(sys.argv[2])
+assert not [c for c in sample.get("changes", []) if c.get("id") == "rule-cleared"], sample
+PY
+}
+
+@test "monitor_run hands the rules it left behind to the emit, once" {
+  local probe
+  for probe in vpn internet web dns tcp wifi_signal browser public gateway; do
+    eval "_mon_probe_$probe() { :; }"
+  done
+  _mon_probe_link() {
+    MON_LINK_UP=1 MON_IFACE_TYPE=wifi MON_NETWORK_LABEL="net$MON_SEQ"
+    if [ "$MON_SEQ" -lt 1 ]; then MON_NETWORK_ID=net-a; else MON_NETWORK_ID=net-b; fi
+  }
+  _mon_rules() { MON_RULES="P2 "; }
+  _mon_emit() {
+    printf '%s|%s|%s|%s\n' "$MON_SEQ" "$MON_LEFT_NETWORK" "$MON_LEFT_RULES" "$MON_LEFT_LABEL" \
+      >> "$BATS_TEST_TMPDIR/left"
+  }
+  _mon_sleep() { :; }
+  MON_STOP=0 MON_PAUSED=0 MON_SEQ=0 MONITOR_COUNT=3 MON_REFRESH_REQUESTED=0
+  MONITOR_FAST_INTERVAL=0 MONITOR_DEGRADED_INTERVAL=0
+  MONITOR_MEDIUM_INTERVAL=60 MONITOR_SLOW_INTERVAL=300
+  # The real snapshot, so what was firing is carried to the next cycle and
+  # the "once" is the reset it does after each emit.
+  monitor_run
+  [ "$(sed -n 1p "$BATS_TEST_TMPDIR/left")" = "1|||" ]
+  [ "$(sed -n 2p "$BATS_TEST_TMPDIR/left")" = "2|net-a|P2 |net0" ] \
+    || { cat "$BATS_TEST_TMPDIR/left"; return 1; }
+  [ "$(sed -n 3p "$BATS_TEST_TMPDIR/left")" = "3|||" ] \
+    || { cat "$BATS_TEST_TMPDIR/left"; return 1; }
+}
+
+# ── The retry after a failed public lookup is a threshold ────────────────
+
+@test "the public-lookup retry interval comes from lib/thresholds.sh" {
+  [ -n "${THRESH_MON_PUBLIC_RETRY_S:-}" ]
+  ! grep -nE 'retry_slow=[0-9]' "$REPO/lib/monitor.sh"
 }

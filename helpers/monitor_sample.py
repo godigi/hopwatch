@@ -93,6 +93,27 @@ def _i(name: str) -> int | None:
         return None
 
 
+def _max_present(*values: float | None) -> float | None:
+    """Return the highest non-None measurement, or None if none were measured."""
+    present = [v for v in values if v is not None]
+    return max(present) if present else None
+
+
+def _effective_inet_loss(primary: float | None, alt: float | None) -> float | None:
+    """Return corroborated internet loss when primary and alternate diverge sharply."""
+    if primary is not None and alt is not None:
+        crit_pct = _f("LOSS_CRIT_PCT")
+        if crit_pct is None:
+            crit_pct = 20.0
+        # When one target is in critical loss (>= crit_pct) and the other is below it,
+        # L1 refuses to escalate because single-resolver burst rate-limiting is common;
+        # avoid broadcasting a single-target burst artifact (e.g. 94% vs 5%) as the headline loss.
+        if (primary >= crit_pct > alt) or (alt >= crit_pct > primary):
+            return min(primary, alt)
+        return primary
+    return primary if primary is not None else alt
+
+
 def _tri(name: str) -> bool | None:
     """Three-valued: "1" true, "0" false, unset/empty None.
 
@@ -192,6 +213,37 @@ def _rules_at_start() -> list[dict]:
     return out
 
 
+def _rules_left_behind() -> list[dict]:
+    """`rule-cleared` entries for the network the monitor just moved off, for
+    the journal only.
+
+    The monitor starts a new network with no rules carried over, so the diff
+    in `_changes()` sees nothing to clear: the old network's rules simply stop
+    appearing. In the stream that is right, and these are kept out of it. In
+    the journal it left every fault that was firing when the Mac moved on with
+    no end, and `helpers/events.py` held each open to the end of the file.
+
+    Each entry is filed against the network that was left, not the one the
+    sample is on: it carries that network's id and label, and
+    `_journal_append` writes them in place of the sample's own.
+    """
+    rules = (_env("LEFT_RULES") or "").split()
+    if not rules:
+        return []
+    network = _env("LEFT_NETWORK") or None
+    label = _env("LEFT_LABEL") or None
+    out = []
+    for rid in sorted(set(rules)):
+        title = _get_rule_title(rid)
+        out.append({"id": "rule-cleared", "field": "status.rules",
+                    "from": rid, "to": None,
+                    "summary": (f"Resolved: {title}" if title
+                                else f"Issue {rid} cleared"),
+                    "left_network": True,
+                    "network": network, "network_label": label})
+    return out
+
+
 def _changes() -> list[dict]:
     """Field-level diff against the previous sample (NETDIAG_MON_PREV_*).
 
@@ -209,7 +261,7 @@ def _changes() -> list[dict]:
     values erases the comparison baseline and interface/SSID changes
     are never reported.
     """
-    if _env("HAVE_PREV") != "1":
+    if _env("HAVE_PREV") != "1" or _env("PAUSED") == "1":
         return []
     out: list[dict] = []
 
@@ -252,15 +304,56 @@ def _changes() -> list[dict]:
 
     diff("PUB_CC", "PREV_PUB_CC", "country-changed", "public.country",
          exit_phrase)
-    diff("PUB_IP", "PREV_PUB_IP", "public-ip-changed", "public.ip",
-         lambda a, b: "Public IP changed")
+
+    pub_ip_now, pub_ip_prev = _env("PUB_IP"), _env("PREV_PUB_IP")
+    if pub_ip_now is not None and pub_ip_prev is not None and pub_ip_now != pub_ip_prev:
+        now_v6, prev_v6 = ":" in pub_ip_now, ":" in pub_ip_prev
+        now_v4, prev_v4 = "." in pub_ip_now, "." in pub_ip_prev
+        family_toggled = (now_v6 and prev_v4) or (now_v4 and prev_v6)
+
+        same_net = (
+            (_env("PUB_ISP") is None or _env("PREV_PUB_ISP") is None or _env("PUB_ISP") == _env("PREV_PUB_ISP"))
+            and (_env("PUB_CC") is None or _env("PREV_PUB_CC") is None or _env("PUB_CC") == _env("PREV_PUB_CC"))
+            and (_env("SSID") is None or _env("PREV_SSID") is None or _env("SSID") == _env("PREV_SSID"))
+            and (_env("INTERFACE") is None or _env("PREV_INTERFACE") is None or _env("INTERFACE") == _env("PREV_INTERFACE"))
+        )
+
+        if family_toggled and same_net:
+            prev_family_ip = _env("PREV_PUB_IPV6") if now_v6 else _env("PREV_PUB_IPV4")
+            if prev_family_ip and prev_family_ip != pub_ip_now:
+                out.append({
+                    "id": "public-ip-changed",
+                    "field": "public.ip",
+                    "from": prev_family_ip,
+                    "to": pub_ip_now,
+                    "summary": "Public IP changed",
+                })
+        else:
+            out.append({
+                "id": "public-ip-changed",
+                "field": "public.ip",
+                "from": pub_ip_prev,
+                "to": pub_ip_now,
+                "summary": "Public IP changed",
+            })
+
     diff("PUB_ISP", "PREV_PUB_ISP", "isp-changed", "public.isp",
          lambda a, b: f"Internet provider changed: {a} → {b}")
     diff("SSID", "PREV_SSID", "wifi-network-changed", "link.ssid",
          lambda a, b: f"Wi-Fi network changed: {a} → {b}")
     if _env("SSID") is not None and _env("SSID") == _env("PREV_SSID"):
-        diff("BSSID", "PREV_BSSID", "wifi-roamed", "link.bssid",
-             lambda a, b: "Roamed to a different Wi-Fi access point")
+        def _roam_summary(a, b):
+            chan = _env("WIFI_CHAN")
+            rssi = _env("WIFI_RSSI")
+            detail = []
+            if chan:
+                detail.append(f"ch {chan}")
+            if rssi:
+                detail.append(f"{rssi} dBm")
+            if detail:
+                return f"Roamed to access point ({', '.join(detail)})"
+            return "Roamed to a different Wi-Fi access point"
+        diff("BSSID", "PREV_BSSID", "wifi-roamed", "link.bssid", _roam_summary)
     diff("INTERFACE", "PREV_INTERFACE", "interface-changed",
          "link.interface",
          lambda a, b: f"Network interface changed: {a} → {b}")
@@ -392,9 +485,16 @@ def _journal_append(sample: dict, changes: list[dict]) -> None:
         lines.append(dict(base, kind="gap", gap_s=gap,
                           summary=f"Not observed for {gap}s"))
 
-    for change in _rules_at_start() + changes:
+    for change in _rules_left_behind() + _rules_at_start() + changes:
         extra = ({"already_firing": True}
                  if change.get("already_firing") else {})
+        line_base = base
+        if change.get("left_network"):
+            # The fault belonged to the network the monitor was on before
+            # this sample, so the clear is filed there.
+            line_base = dict(base, network=change.get("network"),
+                             network_label=change.get("network_label"))
+            extra["left_network"] = True
         if change.get("evidence") is not None:
             extra["evidence"] = change["evidence"]
         # SOCK-1's evidence goes on the line that records the fault, not in
@@ -404,7 +504,7 @@ def _journal_append(sample: dict, changes: list[dict]) -> None:
             evidence = _sock_evidence()
             if evidence is not None:
                 extra["evidence"] = evidence
-        lines.append(dict(base, kind=change.get("id"),
+        lines.append(dict(line_base, kind=change.get("id"),
                           field=change.get("field"),
                           **{"from": change.get("from")},
                           to=change.get("to"),
@@ -621,20 +721,24 @@ def main() -> None:
         },
         "gateway": {
             "loss_pct": _f("GW_LOSS"),
+            "last_probe_loss_pct": _f("GW_LAST_LOSS"),
             "rtt_avg_ms": _f("GW_RTT"),
             "rtt_jitter_ms": _f("GW_JITTER"),
         },
         "internet": {
-            "loss_pct": _f("INET_LOSS"),
+            "loss_pct": _effective_inet_loss(_f("INET_LOSS"), _f("INET_LOSS_ALT")),
+            "loss_pct_alt": _f("INET_LOSS_ALT"),
+            "last_probe_loss_pct": _effective_inet_loss(_f("INET_LAST_LOSS"), _f("INET_LAST_LOSS_ALT")),
             "rtt_avg_ms": _f("INET_RTT"),
             "rtt_jitter_ms": _f("INET_JITTER"),
         },
-        "jitter_ms": _f("INET_JITTER") if _f("INET_JITTER") is not None else _f("GW_JITTER"),
+        "jitter_ms": _max_present(_f("INET_JITTER"), _f("GW_JITTER")),
         "wifi": ({
             "rssi": _i("WIFI_RSSI"),
             "noise": _i("WIFI_NOISE"),
             "snr": _i("WIFI_SNR"),
             "channel": _env("WIFI_CHAN"),
+            "tx_rate": _i("WIFI_TX_RATE"),
         } if is_wifi else None),
         "dns": {
             "ok": _tri("DNS_OK"),
@@ -663,6 +767,7 @@ def main() -> None:
             "country": _env("PUB_CC"),
             "country_iso": _env("PUB_CC_ISO"),
             "captive_portal": _tri("CAPTIVE"),
+            "captive_portal_url": _env("CAPTIVE_URL"),
         },
         "status": {
             "severity": _env("SEVERITY") or "ok",

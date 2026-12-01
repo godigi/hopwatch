@@ -75,6 +75,11 @@ final class AlertEngine {
         /// asks "how bad is this?" reads these IDs, so they have to be the
         /// ones the CLI actually reported.
         var rules: Set<String> = []
+
+        var isUrgent: Bool {
+            AlertDefinition.byID(id)?.isUrgent ?? true
+        }
+        var reachesMiniMenu: Bool { isUrgent }
     }
 
     private(set) var active: [String: ActiveAlert] = [:]
@@ -100,6 +105,8 @@ final class AlertEngine {
     /// Supplied by NetworkEventWatcher: true for 30 s after any network
     /// transition.
     var inNetworkGracePeriod: () -> Bool = { false }
+    /// Injected by `HopwatchCoordinator` to provide the authoritative Wi-Fi SSID.
+    var liveSSID: () -> String? = { nil }
     /// Injected by `NetdiagCoordinator` once the rules catalog has a
     /// version to answer from: rule ID in, the catalog's severity rank out
     /// (higher is worse). Default ranks everything 0 — before the catalog
@@ -124,6 +131,9 @@ final class AlertEngine {
     /// The clock, injectable so `--verify` can walk an alert through its
     /// dwell and cooldown without waiting minutes for them.
     @ObservationIgnored var now: () -> Date = { Date() }
+
+    /// Injected by coordinator: whether custom DNS is configured on the primary network service.
+    @ObservationIgnored var hasCustomDNS: () -> Bool = { false }
 
     private var conditionSince: [String: Date] = [:]
     private var lastNotifiedAt: [String: Date] = [:]
@@ -167,8 +177,47 @@ final class AlertEngine {
     // chosen because the alternative is an alert that is *always* wrong
     // rather than occasionally wrong.
 
+    private func isLearnedPortal(_ sample: MonitorSample) -> Bool {
+        if let id = sample.network.historyJoinID, !id.isEmpty, Defaults.portalNetworks.contains(id) {
+            return true
+        }
+        if let key = sample.network.id, !key.isEmpty, Defaults.portalNetworks.contains(key) {
+            return true
+        }
+        if let ssid = sample.link.ssid, !ssid.isEmpty, Defaults.portalNetworks.contains("ssid:\(ssid)") {
+            return true
+        }
+        if let live = liveSSID(), !live.isEmpty, Defaults.portalNetworks.contains("ssid:\(live)") {
+            return true
+        }
+        return false
+    }
+
+    private func isLearnedPortalAwaitingSignIn(_ sample: MonitorSample) -> Bool {
+        guard isLearnedPortal(sample) else { return false }
+        if sample.publicInfo.captivePortal == false {
+            return false
+        }
+        let internetHealthy = (sample.internet.lossPct ?? 100) < 50
+            || sample.publicInfo.ip != nil
+            || sample.tcp.anyOk == true
+        if internetHealthy && (sample.internet.rttAvgMs != nil || sample.tcp.anyOk == true) {
+            return false
+        }
+        return true
+    }
+
     private func suppressed(_ def: AlertDefinition, sample: MonitorSample?) -> String? {
         if !Defaults.isAlertEnabled(def.id) { return "disabled by user" }
+        // When a network requires portal sign-in, pings and internet connections fail or are intercepted.
+        // Suppress generic connection-lost / unstable / degraded / dns alerts so the user gets the actionable captive-portal alert.
+        if (def.id == "connection-lost" || def.id == "wifi-unstable" || def.id == "internet-degraded" || def.id == "dns-failing"),
+           let sample,
+           sample.publicInfo.captivePortal == true
+            || sample.status.rules.contains("CP-1")
+            || isLearnedPortalAwaitingSignIn(sample) {
+            return "captive portal sign-in required"
+        }
         // A scan saturates the link on purpose (speed test, bufferbloat).
         // Alerting on latency the app itself caused is the worst possible
         // false positive: it is self-inflicted and perfectly reproducible.
@@ -180,10 +229,18 @@ final class AlertEngine {
         // every one of them — clock drift, IP conflict, double NAT, lease
         // expiry, slower-than-usual — on exactly the path that raises them.
         if scanInProgress && !def.scanOnly { return "a check is running" }
-        if monitoringPaused { return "monitoring paused" }
-        // DHCP, DNS and the default route land a beat apart after a switch.
-        // Probes in the first seconds measure a half-configured stack.
-        if inNetworkGracePeriod() { return "network just changed" }
+        // The two suppressors below are about the *live* stream: a paused
+        // monitor sends no samples, and the first seconds after a switch
+        // measure a half-configured stack. A scan-only alert is judged from a
+        // finished run, not from a sample, so neither applies to it: with
+        // monitoring switched off, "Run full check" finding a clock drift or
+        // an IP conflict must still tell the user.
+        if !def.scanOnly {
+            if monitoringPaused { return "monitoring paused" }
+            // DHCP, DNS and the default route land a beat apart after a switch.
+            // Probes in the first seconds measure a half-configured stack.
+            if inNetworkGracePeriod() { return "network just changed" }
+        }
         // TCP-1 / ICMP-1: real connections work, only ping is being dropped.
         // Hotel and corporate networks block ICMP wholesale, and without this
         // a loss alert there fires constantly and is never once correct. Only
@@ -210,8 +267,11 @@ final class AlertEngine {
         let firing = Set(sample.status.rules)
         for def in AlertDefinition.liveAlerts {
             let holds = conditionHolds(def, sample: sample, previous: previousSample)
+            let firingRules = def.id == "captive-portal"
+                ? Set(["CP-1"]).intersection(firing)
+                : def.rules.intersection(firing)
             step(def, holds: holds, now: now, networkKey: networkKey, sample: sample,
-                 firingRules: def.rules.intersection(firing))
+                 firingRules: firingRules)
         }
     }
 
@@ -242,6 +302,8 @@ final class AlertEngine {
 
         case "captive-portal":
             return sample.publicInfo.captivePortal == true
+                || sample.status.rules.contains("CP-1")
+                || isLearnedPortalAwaitingSignIn(sample)
 
         case "vpn-dropped":
             // Back up: the drop is over, whether or not it was announced.
@@ -276,7 +338,9 @@ final class AlertEngine {
     private func gatewayChangeHolds(_ def: AlertDefinition,
                                     sample: MonitorSample,
                                     previous: MonitorSample?) -> Bool {
-        guard let ssid = sample.link.ssid, !ssid.isEmpty else {
+        let ssid = HopwatchCoordinator.readableSSID(sample.link.ssid)
+            ?? HopwatchCoordinator.readableSSID(liveSSID())
+        guard let ssid, !ssid.isEmpty else {
             pendingTransition.removeValue(forKey: def.id)
             return false
         }
@@ -288,15 +352,29 @@ final class AlertEngine {
                     pendingTransition.removeValue(forKey: def.id)
                     return false
                 }
-                return mac != nil
+                // An unreadable MAC is not "the change is over". For a banner
+                // already up it must keep holding: returning false here
+                // removes the alert from `active`, and once-per-network then
+                // refuses to raise it again when the MAC is next read, so one
+                // bad sample would take the banner away for good. Before it
+                // is up, it only restarts the dwell clock.
+                return mac != nil || active[def.id] != nil
             }
             // A different Wi-Fi name altogether: not this router swapping
             // under that name, and the MAC we remember is for another one.
             pendingTransition.removeValue(forKey: def.id)
         }
 
+        let prevSSID = previous.flatMap { prev -> String? in
+            if let s = HopwatchCoordinator.readableSSID(prev.link.ssid) { return s }
+            // When SSID in the raw sample was redacted, treat as the same Wi-Fi network
+            // if both samples share the same non-empty network ID or both lacked an inline SSID.
+            if prev.network.id != nil && prev.network.id == sample.network.id { return ssid }
+            return nil
+        }
+
         guard let prev = previous,
-              let prevSSID = prev.link.ssid, prevSSID == ssid,
+              prevSSID == ssid,
               let prevMAC = prev.link.gatewayMAC, !prevMAC.isEmpty,
               let mac, prevMAC != mac else { return false }
         pendingTransition[def.id] = .gatewayChanged(ssid: ssid, knownMAC: prevMAC)
@@ -331,7 +409,8 @@ final class AlertEngine {
             alert.body = summary
             alert.bodyState = .enriched
             active[id] = alert
-            deliver(id: id, title: alert.title, body: summary, isOutage: def.isOutage, replacing: true)
+            deliver(id: id, title: alert.title, body: summary,
+                    isOutage: def.isOutage(firing: alert.rules), replacing: true)
         }
 
         // A scan has landed, so no alert is still waiting on it. Whatever
@@ -492,7 +571,7 @@ final class AlertEngine {
             if let last = lastNotifiedAt[def.id], now.timeIntervalSince(last) < def.cooldown { return }
             lastNotifiedAt[def.id] = now
             deliver(id: def.id, title: def.title, body: bodyOverride ?? def.interimBody,
-                    isOutage: def.isOutage, replacing: false, isEvent: true)
+                    isOutage: def.isOutage(firing: firingRules), replacing: false, isEvent: true)
             log.info("event: \(def.id, privacy: .public)")
             _ = def.scanOnly ? false : (onAlertFired?(def, firingRules) ?? false)
             return
@@ -507,6 +586,9 @@ final class AlertEngine {
                   now.timeIntervalSince(last) < def.cooldown {
             // Still inside the cooldown: track it as active so the
             // dropdown shows it, but do not interrupt again.
+            // Clear any lingering "— resolved" banner so Notification Center
+            // does not claim the fault is resolved while it is active again.
+            notificationManager.clearResolvedNotification(id: def.id)
             //
             // No scan runs for this raise (the handler below is skipped),
             // so there is nothing a holding line could be waiting for: it
@@ -519,13 +601,17 @@ final class AlertEngine {
             return
         }
 
-        let body = bodyOverride ?? def.interimBody
+        var body = bodyOverride ?? def.interimBody
+        if def.id == "captive-portal" && hasCustomDNS() {
+            body = "Sign in to access the internet. Custom DNS is configured and may prevent the sign-in page from opening automatically."
+        }
         active[def.id] = ActiveAlert(id: def.id, title: def.title, body: body,
                                      raisedAt: now,
                                      bodyState: initialBodyState(def, bodyOverride: bodyOverride),
                                      rules: firingRules)
         lastNotifiedAt[def.id] = now
-        deliver(id: def.id, title: def.title, body: body, isOutage: def.isOutage, replacing: false)
+        deliver(id: def.id, title: def.title, body: body,
+                isOutage: def.isOutage(firing: firingRules), replacing: false)
         log.info("alert fired: \(def.id, privacy: .public)")
 
         // Only live alerts trigger a scan. A scan-only alert was produced
@@ -604,11 +690,19 @@ final class AlertEngine {
         guard !active.isEmpty else { return [] }
         if active.count == 1 { return Array(active.values) }
         let ranked = active.values.map { alert in
-            (alert: alert, rank: alert.rules.compactMap(severityRank).max() ?? 0)
+            let baseRank = alert.id == "captive-portal" ? 3 : 0
+            let ruleRank = alert.rules.compactMap(severityRank).max() ?? 0
+            return (alert: alert, rank: max(baseRank, ruleRank))
         }
         return ranked.sorted { a, b in
             if a.rank != b.rank { return a.rank > b.rank }
             return a.alert.raisedAt > b.alert.raisedAt
         }.map(\.alert)
+    }
+
+    /// Active alerts that represent urgent connection issues suitable for the
+    /// taskbar dropdown (mini menu), menu-bar health dot, and status headline.
+    var urgentActiveSorted: [ActiveAlert] {
+        activeSorted.filter(\.isUrgent)
     }
 }

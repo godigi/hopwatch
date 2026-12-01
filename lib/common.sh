@@ -132,7 +132,12 @@ hdr() {
       progress_clear
       ;;
     *)
-      progress_spin_start "$*"
+      # Not under --expert: there every section body is printed to stdout as
+      # it finishes, on the same terminal, so a spinner repainting its caption
+      # on stderr every 100 ms lands in front of each printed line, and the
+      # last one (the Timing section) was never stopped before the report
+      # footer. The scrolling output is already the activity indicator.
+      [ "${EXPERT:-0}" -eq 1 ] || progress_spin_start "$*"
       ;;
   esac
   say ""
@@ -624,7 +629,7 @@ conn_dns_lines_facts() {
 # would be counted as a refused connection and both legs would be one fault.
 conn_tcp_reach_facts() {
   printf '%s\n' "${1:-}" | awk -F'|' '
-    $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:443$/ { total++; if ($2 == "FAIL") fail++ }
+    ($1 == "1.1.1.1:443" || $1 == "8.8.8.8:443") { total++; if ($2 == "FAIL") fail++ }
     END { printf "%d %d\n", fail + 0, total + 0 }'
 }
 
@@ -940,6 +945,8 @@ CAPTIVE_CANARY_MARKER='<TITLE>Success</TITLE>'
 # the sign-in page (lib/repairs.sh) must open the very page detection used.
 # shellcheck disable=SC2034 # read by lib/public.sh, lib/monitor.sh and lib/repairs.sh
 CAPTIVE_CANARY_URL='http://captive.apple.com/hotspot-detect.html'
+# shellcheck disable=SC2034 # read by lib/public.sh and lib/monitor.sh
+CAPTIVE_CANARY_HOST='captive.apple.com'
 captive_portal_classify() {
   local http_status="${1:-}" body="${2:-}"
   case "$http_status" in
@@ -1431,7 +1438,13 @@ collect_parallel() {
     vars="$PAR_TMP/$name.vars"
     if [ -s "$out" ]; then
       if _should_print_stdout; then
-        cat "$out"
+        if [ "${OPT_REDACT:-0}" -eq 1 ]; then
+          while IFS= read -r line || [ -n "$line" ]; do
+            printf '%s\n' "$(_redact_line "$line")"
+          done < "$out"
+        else
+          cat "$out"
+        fi
       fi
       sed $'s/\033\\[[0-9;]*m//g' "$out" >> "$LOG" 2>/dev/null || true
     fi

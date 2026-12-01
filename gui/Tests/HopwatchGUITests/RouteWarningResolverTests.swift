@@ -148,4 +148,148 @@ import Testing
 
         #expect(!result.isWifiLaggy)
     }
+
+    @Test func gatewayPingFilteredWithCleanInternetDoesNotWarnRouter() {
+        // Router blocks/filters ICMP ping (100% gateway loss), but downstream
+        // internet is clean and healthy (0% loss, 54ms latency).
+        // Router must NOT be marked with a warning, and Wi-Fi must remain good.
+        let result = RouteWarningResolver.resolve(
+            linkUp: true,
+            isWiFi: true,
+            stage: .healthy,
+            firedCategories: [],
+            gwLoss: 100.0,
+            gwPing: 0.0,
+            gwJitter: 0.0,
+            inetLoss: 0.0,
+            inetPing: 54.0,
+            inetJitter: 7.0,
+            hasRecentRoam: false,
+            gatewayPingFiltered: true
+        )
+
+        #expect(!result.routerWarn)
+        #expect(!result.isWifiLaggy)
+        #expect(result.macStatusGood)
+        #expect(!result.internetWarn)
+        #expect(result.culpritHop == nil)
+    }
+
+    @Test func gatewayPingFilteredWithInternetLossWarnsInternetNotRouter() {
+        // Router blocks/filters ICMP ping (100% gateway loss, gatewayPingFiltered: true),
+        // but the internet connection is degraded/down (100% internet loss).
+        // The router must NOT be blamed; the Internet hop must be warned and named culprit.
+        let degraded = StageResolver.DegradedSnapshot(
+            headline: "Connection is unstable",
+            subtitle: "100% packet loss",
+            isCritical: true,
+            affectedActivities: ["Calls", "Gaming", "Streaming", "Browsing"]
+        )
+        let result = RouteWarningResolver.resolve(
+            linkUp: true,
+            isWiFi: true,
+            stage: .degraded(degraded),
+            firedCategories: [],
+            gwLoss: 100.0,
+            gwPing: 0.0,
+            gwJitter: 0.0,
+            inetLoss: 100.0,
+            inetPing: 0.0,
+            inetJitter: 0.0,
+            hasRecentRoam: false,
+            gatewayPingFiltered: true
+        )
+
+        #expect(!result.routerWarn)
+        #expect(!result.isWifiLaggy)
+        #expect(result.macStatusGood)
+        #expect(result.internetWarn)
+        #expect(result.culpritHop == "internet")
+    }
+
+    @Test func internetPingFilteredWithCleanTCPDoesNotWarnInternet() {
+        // Both router and outside world drop ICMP ping (100% loss to both, TCP-1 & ICMP-1),
+        // but the network is healthy and real TCP traffic works fine (stage: .healthy).
+        // Neither Router nor Internet should be warned, and culprit should be nil.
+        let result = RouteWarningResolver.resolve(
+            linkUp: true,
+            isWiFi: true,
+            stage: .healthy,
+            firedCategories: [],
+            gwLoss: 100.0,
+            gwPing: 0.0,
+            gwJitter: 0.0,
+            inetLoss: 100.0,
+            inetPing: 0.0,
+            inetJitter: 0.0,
+            hasRecentRoam: false,
+            gatewayPingFiltered: true,
+            internetPingFiltered: true
+        )
+
+        #expect(!result.routerWarn)
+        #expect(!result.isWifiLaggy)
+        #expect(result.macStatusGood)
+        #expect(!result.internetWarn)
+        #expect(result.culpritHop == nil)
+    }
+
+    @Test func strongSignalWithRouterLagDoesNotFlagMacHardware() {
+        // High router ping/jitter (177ms / ±139ms) on Wi-Fi without client packet loss.
+        // Wi-Fi link is flagged laggy, but Mac hardware status remains good (green checkmark).
+        let degraded = StageResolver.DegradedSnapshot(
+            headline: "Unstable for calls & gaming",
+            subtitle: "8% internet packet loss · 321ms Wi-Fi jitter",
+            isCritical: true,
+            affectedActivities: ["Calls", "Gaming"]
+        )
+        let result = RouteWarningResolver.resolve(
+            linkUp: true,
+            isWiFi: true,
+            stage: .degraded(degraded),
+            firedCategories: [],
+            gwLoss: 0.0,
+            gwPing: 177.0,
+            gwJitter: 139.0,
+            inetLoss: 8.0,
+            inetPing: 370.0,
+            inetJitter: 321.0,
+            hasRecentRoam: false
+        )
+
+        #expect(result.isWifiLaggy)
+        #expect(result.macStatusGood)
+        #expect(result.routerWarn)
+        #expect(result.internetWarn)
+    }
+
+    @Test func distanceGuidanceFollowsTheCLIScaleNotItsOwnBoundaries() {
+        func band(_ min: Int?, _ label: String) -> SignalScale.Band {
+            var b = SignalScale.Band()
+            b.minDBm = min
+            b.label = label
+            return b
+        }
+        var scale = SignalScale()
+        scale.bands = [band(-55, "Excellent"), band(-70, "Good"),
+                       band(-75, "Fair"), band(nil, "Weak")]
+
+        #expect(SignalScale.distanceGuidance(forRSSI: -43, scale: scale) == "Near router")
+        #expect(SignalScale.distanceGuidance(forRSSI: -55, scale: scale) == "Near router")
+        // -60 is "Good range" here only because *this* scale says -55..-70
+        // is the second band; a different scale moves the word with it.
+        #expect(SignalScale.distanceGuidance(forRSSI: -60, scale: scale) == "Good range")
+        #expect(SignalScale.distanceGuidance(forRSSI: -72, scale: scale) == "Medium range")
+        #expect(SignalScale.distanceGuidance(forRSSI: -80, scale: scale) == "Too far from router")
+        #expect(SignalScale.distanceGuidance(forRSSI: nil, scale: scale) == nil)
+
+        var wider = SignalScale()
+        wider.bands = [band(-65, "Excellent"), band(-70, "Good"),
+                       band(-75, "Fair"), band(nil, "Weak")]
+        #expect(SignalScale.distanceGuidance(forRSSI: -60, scale: wider) == "Near router")
+
+        // No scale loaded: no phrase, never a Swift-authored one.
+        #expect(SignalScale.distanceGuidance(forRSSI: -43) == nil)
+        #expect(SignalScale.distanceGuidance(forRSSI: -43, scale: nil) == nil)
+    }
 }

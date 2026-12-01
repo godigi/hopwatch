@@ -76,6 +76,7 @@ public enum HopAttributionResolver {
         public let badgeTint: Color
         public let isWired: Bool
         public let activeRules: [String]
+        public let isRouterFirewallFiltered: Bool
 
         public init(
             culprit: Culprit,
@@ -88,7 +89,8 @@ public enum HopAttributionResolver {
             badgeTitle: String? = nil,
             badgeTint: Color? = nil,
             isWired: Bool = false,
-            activeRules: [String] = []
+            activeRules: [String] = [],
+            isRouterFirewallFiltered: Bool = false
         ) {
             self.culprit = culprit
             self.macHealth = macHealth
@@ -101,24 +103,61 @@ public enum HopAttributionResolver {
             self.badgeTint = badgeTint ?? culprit.badgeTint
             self.isWired = isWired
             self.activeRules = activeRules
+            self.isRouterFirewallFiltered = isRouterFirewallFiltered
         }
     }
 
     // MARK: - Rule Classifications
 
+    // Hop buckets for the rules that implicate one. Severity and category are
+    // the catalog's (helpers/rules_catalog.py); this table only decides which
+    // hop a rule belongs to, and a rule the catalog grades `info` never
+    // escalates a hop's health: it is a note, not a fault. The deliberate
+    // exceptions are W6, whose advisory badge is the point of that rule, and
+    // W3, which is the same kind of advisory for a distant access point.
+    //
     // SOCK-1: this Mac cannot open a UDP socket. The fault is on the Mac, so
     // it must not fall through to blaming the router or the ISP.
-    private static let macCriticalRules: Set<String> = ["SOCK-1"]
-    private static let macWarningRules: Set<String> = ["BR-1", "CK-1", "EDNS-1"]
+    private static let macCriticalRules: Set<String> = ["SOCK-1", "NT-1"]
+    // EDNS-1 is `info` ("nothing to fix") and is deliberately not here: an
+    // encrypted-DNS profile is not a Mac fault and must never make the
+    // support report blame this computer.
+    private static let macWarningRules: Set<String> = ["BR-1", "HOG-1", "CONN-1"]
 
-    private static let wifiCriticalRules: Set<String> = ["G1", "WD-1"]
-    private static let wifiWarningRules: Set<String> = ["W1", "W2", "W3", "WS-1", "W4", "W5", "W6", "AWDL-1"]
+    // WD-1 is `warn` in the catalog, so it lives in the warning set.
+    private static let wifiCriticalRules: Set<String> = ["G1", "WF-1", "WJ-1"]
+    private static let wifiWarningRules: Set<String> = ["W1", "W2", "W3", "WS-1", "W4", "W5", "W6", "AWDL-1", "WD-1"]
 
-    private static let routerCriticalRules: Set<String> = ["G2", "DI-1"]
-    private static let routerWarningRules: Set<String> = ["G3", "B1", "NAT-1", "LAN-1", "DH-1", "DH-2", "DH-3"]
+    // DI-2 (duplicate IP on the LAN) and ETH-2 (half duplex) are `critical`
+    // and local. LAN-1 and DH-2 are `info` and are not faults.
+    private static let routerCriticalRules: Set<String> = ["G2", "DI-1", "DI-2", "N1c", "DH-3", "ETH-2"]
+    private static let routerWarningRules: Set<String> = ["G3", "B1", "NAT-1", "DH-1", "ETH-1"]
 
-    private static let ispCriticalRules: Set<String> = ["P1", "P2", "N1", "N1b", "L1", "CP-1", "D1"]
-    private static let ispWarningRules: Set<String> = ["L2", "B2", "D2", "D3", "D4", "D5", "M1", "SP-1", "BL-1"]
+    // D1 is `warn`. SP-1 is `info` and names the Wi-Fi, not the provider.
+    // BL-1 says a metric regressed against history, which names no hop.
+    private static let ispCriticalRules: Set<String> = ["P1", "P2", "N1b", "L1", "CP-1"]
+    private static let ispWarningRules: Set<String> = ["L2", "B2", "D1", "D2", "D3", "D4", "D5", "M1", "V6-1", "V6-2"]
+
+    /// The Wi-Fi signal below which the CLI's W1 fires: strictly less than
+    /// `THRESH_WIFI_RSSI_WEAK_DBM` in lib/thresholds.sh. One cutoff for the
+    /// hop health here, the support summary's rating and its isolation
+    /// bullets, so a single report cannot call one signal both "Fair" and
+    /// "Weak".
+    static let weakWifiSignalDBm = -75
+
+    /// Whether the catalog files `ruleID` under the router: the rule's fixer is
+    /// the router, or the rule judges the router measurement. Used to decide
+    /// whether "Open Router Admin Page" is a useful button, so it follows the
+    /// catalog's `fixTarget` and categories rather than guessing from the
+    /// first letter of the id (which sent BR-1 browser findings, BL-1
+    /// baseline regressions and B2 ISP bufferbloat to the router page).
+    /// With no catalog loaded, only the gateway rules G1-G3 are assumed.
+    static func isRouterRule(_ ruleID: String, catalog: RulesCatalog?) -> Bool {
+        guard let rule = catalog?[ruleID] else {
+            return ["G1", "G2", "G3"].contains(ruleID)
+        }
+        return rule.fixTarget == "your_router" || rule.categories.contains("router")
+    }
 
     // MARK: - Resolution
 
@@ -150,7 +189,7 @@ public enum HopAttributionResolver {
             wifiHealth = .healthy // Ethernet wired
         } else if !ruleSet.isDisjoint(with: wifiCriticalRules) {
             wifiHealth = .critical
-        } else if !ruleSet.isDisjoint(with: wifiWarningRules) || (wifiRSSI != nil && wifiRSSI! <= -75) {
+        } else if !ruleSet.isDisjoint(with: wifiWarningRules) || (wifiRSSI != nil && wifiRSSI! < weakWifiSignalDBm) {
             wifiHealth = .warning
         }
 
@@ -158,6 +197,7 @@ public enum HopAttributionResolver {
         // A filter rule makes one ping leg unmeasurable: TCP-1 the gateway's,
         // ICMP-1 the internet's. Drop exactly that leg's loss, keep the other.
         let filtering = EffectiveLoss.filtering(icmpFilteredFlag: false, ruleIDs: rules)
+        let isRouterFirewallFiltered = ruleSet.contains("TCP-1") || filtering.gatewayLeg
         let effectiveInetLoss = filtering.internetLeg ? nil : inetLoss
         let effectiveGatewayLoss = filtering.gatewayLeg ? nil : gatewayLoss
         let isIsolatedGatewayLoss = (effectiveInetLoss != nil && effectiveInetLoss! <= 1.0 && (effectiveGatewayLoss ?? 0) < 20.0)
@@ -179,14 +219,26 @@ public enum HopAttributionResolver {
         }
 
         // 4. Attribute Primary Culprit (Local precedes Upstream in root cause analysis)
-        let culprit: Culprit
+        var culprit: Culprit
         var headline: String
         let reassurance: String
         var badgeTitle: String
         var badgeTint: Color? = nil
 
-        // A recent Wi-Fi Roaming handover explains transient gateway packet loss
-        if recentRoamed && isWifi && wifiHealth != .critical && (gatewayLoss ?? 0) < 20.0 {
+        if ruleSet.contains("N1") {
+            culprit = isWifi ? .wifi : .router
+            if isWifi { wifiHealth = .critical } else { routerHealth = .critical }
+            headline = "No Network Connection"
+            badgeTitle = "Culprit: Disconnected"
+            reassurance = isWifi
+                ? "Your Mac is not connected to any Wi-Fi network. Select a Wi-Fi network in Control Center to connect."
+                : "Your Mac has no network connection. Plug in an Ethernet cable or connect to Wi-Fi."
+        } else if ruleSet.contains("SOCK-1") {
+            culprit = .mac
+            headline = "System Out of Network Sockets"
+            badgeTitle = "Culprit: Socket Exhaustion"
+            reassurance = "Your Mac has exhausted its available network sockets, preventing applications from opening new connections."
+        } else if recentRoamed && isWifi && wifiHealth != .critical && (gatewayLoss ?? 0) < 20.0 {
             culprit = .wifi
             headline = "Switched Wi-Fi Access Point"
             badgeTitle = "Notice: Wi-Fi Roamed"
@@ -210,21 +262,28 @@ public enum HopAttributionResolver {
                 badgeTitle = "Culprit: macOS AirDrop"
                 reassurance = "Apple Wireless Direct Link (AirDrop/Sidecar) channel hopping is causing periodic latency spikes. Setting AirDrop to 'Receiving Off' in Control Center restores steady ping."
             } else if ruleSet.contains("W6") {
+                headline = "Connected to 2.4 GHz Wi-Fi Band"
+                let hasDrops = gatewayLoss != nil && gatewayLoss! > 0
+                badgeTitle = hasDrops ? "Culprit: 2.4 GHz Band" : "Advisory: 2.4 GHz Band"
                 reassurance = "Your Mac is connected to the slower 2.4 GHz band while a faster 5 GHz band is available. Toggling Wi-Fi off and back on will prompt your Mac to join 5 GHz."
             } else if ruleSet.contains("W4") {
+                headline = "Wi-Fi Transmit Rate Collapsed"
+                badgeTitle = "Culprit: Slow Wi-Fi Rate"
                 reassurance = "Your Wi-Fi signal appears strong, but your transmit rate has collapsed. Moving closer or switching Wi-Fi bands will restore link speed."
             } else if ruleSet.contains("W5") {
+                headline = "Asymmetric Wi-Fi Link"
+                badgeTitle = "Culprit: Asymmetric Wi-Fi"
                 reassurance = "Your Mac hears the router well, but the router struggles to hear your Mac (asymmetric link). Moving closer balances transmission power."
             } else if ruleSet.contains("WS-1") {
                 headline = "Wi-Fi Channel Crowded"
                 let hasDrops = gatewayLoss != nil && gatewayLoss! > 0
                 badgeTitle = hasDrops ? "Culprit: Crowded Channel" : "Advisory: Crowded Channel"
                 reassurance = "Your Wi-Fi channel is crowded by neighboring networks. If performance is inconsistent, changing your router to a less congested channel will improve stability."
-            } else if let rssi = wifiRSSI {
+            } else if let rssi = wifiRSSI, (rssi <= -70 || ruleSet.contains("W1")) {
                 reassurance = "Your Wi-Fi signal is weak (\(rssi) dBm) based on your Mac's physical position. Moving closer to the access point or switching to 5GHz will resolve the packet loss."
             } else {
-                if let loss = gatewayLoss, loss > 0 {
-                    reassurance = "The wireless link between your Mac and the router is dropping packets. Moving closer to the router or toggling Wi-Fi usually fixes this."
+                if let loss = effectiveGatewayLoss, loss > 0 {
+                    reassurance = "The wireless link between your Mac and the router is dropping packets (\(LossFormatter.formatPct(loss))). Moving closer to the router or toggling Wi-Fi usually fixes this."
                 } else {
                     reassurance = "The wireless link between your Mac and the router is experiencing instability. Moving closer to the router or switching Wi-Fi bands usually helps."
                 }
@@ -233,7 +292,11 @@ public enum HopAttributionResolver {
             culprit = .router
             headline = "Local Router or Gateway Issue"
             badgeTitle = culprit.badgeTitle
-            if ruleSet.contains("B1") {
+            if ruleSet.contains("DI-2") {
+                headline = "Duplicate IP Address on Your Network"
+                badgeTitle = "Culprit: Duplicate IP"
+                reassurance = "Two devices on your network are using the same IP address and will intermittently steal each other's traffic. Give the device with a manually set address a different one, or check the router for a second DHCP server."
+            } else if ruleSet.contains("B1") {
                 badgeTitle = "Culprit: Router Bufferbloat"
                 reassurance = "Your Wi-Fi link is fine, but your router buffers heavily under load. Restarting the router or enabling Smart Queue Management (SQM) helps."
             } else {
@@ -279,10 +342,22 @@ public enum HopAttributionResolver {
             culprit = .mac
             headline = "Mac System / Application Issue"
             badgeTitle = culprit.badgeTitle
-            if ruleSet.contains("CK-1") {
+            if ruleSet.contains("NT-1") {
+                headline = "System Clock Out of Sync"
+                badgeTitle = "Culprit: System Clock"
                 reassurance = "Your Mac's system clock has drifted significantly from network time, which can disrupt TLS handshakes and secure connections."
-            } else if ruleSet.contains("EDNS-1") {
-                reassurance = "An encrypted DNS profile is active on your Mac. If lookups fail, check your installed profile in System Settings."
+            } else if ruleSet.contains("SOCK-1") {
+                headline = "System Out of Network Sockets"
+                badgeTitle = "Culprit: Socket Exhaustion"
+                reassurance = "Your Mac has exhausted its available network sockets, preventing applications from opening new connections."
+            } else if ruleSet.contains("HOG-1") {
+                headline = "Heavy Local App Traffic"
+                badgeTitle = "Culprit: Local App Traffic"
+                reassurance = "An application on your Mac is transferring heavy traffic and saturating the connection, adding queue latency."
+            } else if ruleSet.contains("CONN-1") {
+                headline = "Some New Connections Are Failing"
+                badgeTitle = "Culprit: Failing Connections"
+                reassurance = "New connections from this Mac are being refused or dropped while pings to your router and the internet come back clean."
             } else {
                 reassurance = "A local application or system configuration on your Mac is affecting network connectivity."
             }
@@ -304,7 +379,8 @@ public enum HopAttributionResolver {
             badgeTitle: badgeTitle,
             badgeTint: badgeTint,
             isWired: !isWifi,
-            activeRules: rules
+            activeRules: rules,
+            isRouterFirewallFiltered: isRouterFirewallFiltered
         )
     }
 
@@ -339,7 +415,8 @@ public enum HopAttributionResolver {
                 badgeTitle: res.badgeTitle,
                 badgeTint: res.badgeTint,
                 isWired: res.isWired,
-                activeRules: res.activeRules
+                activeRules: res.activeRules,
+                isRouterFirewallFiltered: res.isRouterFirewallFiltered
             )
         }
         return res
@@ -415,7 +492,7 @@ public struct HopAttributionView: View {
 
                 linkSegment(label: result.isWired ? "Ethernet" : "Wi-Fi", health: result.wifiHealth)
 
-                nodeView(title: "Router", icon: "wifi.router", health: result.routerHealth)
+                nodeView(title: "Router", icon: "wifi.router", health: result.routerHealth, isFirewallFiltered: result.isRouterFirewallFiltered)
 
                 linkSegment(label: "Broadband", health: result.ispHealth)
 
@@ -501,23 +578,36 @@ public struct HopAttributionView: View {
         )
     }
 
-    private func nodeView(title: String, icon: String, health: HopAttributionResolver.HopHealth) -> some View {
+    private func nodeView(title: String, icon: String, health: HopAttributionResolver.HopHealth, isFirewallFiltered: Bool = false) -> some View {
         VStack(spacing: 4) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: icon)
                     .font(.system(size: 20))
-                    .foregroundStyle(health == .healthy ? .primary : health.tint)
+                    .foregroundStyle(isFirewallFiltered ? .blue : (health == .healthy ? .primary : health.tint))
                     .frame(width: 40, height: 40)
-                    .background(health.tint.opacity(0.12), in: Circle())
+                    .background((isFirewallFiltered ? Color.blue : health.tint).opacity(0.12), in: Circle())
 
-                Image(systemName: health.symbol)
-                    .font(.system(size: 11))
-                    .foregroundStyle(health.tint)
-                    .offset(x: 3, y: -2)
+                if isFirewallFiltered {
+                    Image(systemName: "shield.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.blue)
+                        .offset(x: 3, y: -2)
+                } else {
+                    Image(systemName: health.symbol)
+                        .font(.system(size: 11))
+                        .foregroundStyle(health.tint)
+                        .offset(x: 3, y: -2)
+                }
             }
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
+
+            if isFirewallFiltered {
+                Text("Firewall 🛡️")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.blue)
+            }
         }
         .frame(minWidth: 56)
     }
@@ -556,7 +646,7 @@ public struct HopAttributionCompactView: View {
         HStack(spacing: 6) {
             miniNode("Mac", icon: "laptopcomputer", health: result.macHealth)
             miniArrow(result.wifiHealth)
-            miniNode("Router", icon: "wifi.router", health: result.routerHealth)
+            miniNode("Router", icon: "wifi.router", health: result.routerHealth, isFirewallFiltered: result.isRouterFirewallFiltered)
             miniArrow(result.ispHealth)
             miniNode("Internet", icon: "globe", health: result.ispHealth)
 
@@ -564,19 +654,19 @@ public struct HopAttributionCompactView: View {
 
             Text(result.badgeTitle)
                 .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(result.culprit.badgeTint)
+                .foregroundStyle(result.badgeTint)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(result.culprit.badgeTint.opacity(0.12), in: Capsule())
+                .background(result.badgeTint.opacity(0.12), in: Capsule())
         }
         .help(result.reassurance)
     }
 
-    private func miniNode(_ name: String, icon: String, health: HopAttributionResolver.HopHealth) -> some View {
+    private func miniNode(_ name: String, icon: String, health: HopAttributionResolver.HopHealth, isFirewallFiltered: Bool = false) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: icon)
+            Image(systemName: isFirewallFiltered ? "shield.fill" : icon)
                 .font(.system(size: 10))
-                .foregroundStyle(health.tint)
+                .foregroundStyle(isFirewallFiltered ? .blue : health.tint)
             Text(name)
                 .font(.system(size: 10, weight: .medium))
         }

@@ -138,4 +138,87 @@ struct NetworkEventTests {
         let nullGap = try JSONDecoder().decode(MonitorSample.self, from: nullGapJSON)
         #expect(nullGap.gapS == nil)
     }
+
+    @Test func publicIPChangeWithFromToAndISP() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let event = NetworkEvent(
+            date: now,
+            kind: "public-ip-changed",
+            summary: "Public IP changed",
+            fromValue: "198.51.100.7",
+            toValue: "203.0.113.42",
+            extraDetail: "Starlink"
+        )
+
+        let entries = ActivityEntry.fold([event])
+        #expect(entries.count == 1)
+        #expect(entries[0].kind == "public-ip-changed")
+        #expect(entries[0].fromValue == "198.51.100.7")
+        #expect(entries[0].toValue == "203.0.113.42")
+        #expect(entries[0].extraDetail == "Starlink")
+        #expect(entries[0].detail?.contains("198.51.100.7 → 203.0.113.42 · Starlink") == true)
+    }
+
+    @Test func publicIPAlertAbsorbedIntoEvent() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let changeEvent = NetworkEvent(
+            date: now.addingTimeInterval(-5),
+            kind: "public-ip-changed",
+            summary: "Public IP changed",
+            fromValue: "198.51.100.7",
+            toValue: "203.0.113.42",
+            extraDetail: "Comcast Cable"
+        )
+        let alertEvent = NetworkEvent(
+            date: now,
+            kind: "alert",
+            summary: "Your public IP address changed",
+            ruleID: "public-ip-changed"
+        )
+
+        let folded = ActivityEntry.fold([changeEvent, alertEvent])
+        #expect(folded.count == 1, "Alert must be absorbed into event to prevent duplicate rows")
+        #expect(folded[0].notified == true)
+        #expect(folded[0].fromValue == "198.51.100.7")
+        #expect(folded[0].toValue == "203.0.113.42")
+        #expect(folded[0].extraDetail == "Comcast Cable")
+        #expect(folded[0].detail?.contains("198.51.100.7 → 203.0.113.42 · Comcast Cable") == true)
+    }
+
+    @Test @MainActor func eventStoreExportCSVAndMarkdownAndClear() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = EventStore(directory: tempDir)
+
+        store.record(
+            kind: "rule-fired",
+            summary: "Packet loss to router",
+            ruleID: "G1",
+            network: "ssid:HomeWiFi",
+            extraDetail: "15% loss"
+        )
+        store.record(
+            kind: "public-ip-changed",
+            summary: "Public IP changed",
+            network: "ssid:HomeWiFi",
+            fromValue: "1.2.3.4",
+            toValue: "5.6.7.8"
+        )
+
+        let csv = store.exportCSV()
+        #expect(csv.contains("Timestamp,Kind,RuleID,Network,Summary,Detail,From,To,Evidence"))
+        #expect(csv.contains("rule-fired,G1,ssid:HomeWiFi,Packet loss to router,15% loss,,,"))
+        #expect(csv.contains("public-ip-changed,,ssid:HomeWiFi,Public IP changed,,1.2.3.4,5.6.7.8,"))
+
+        let md = store.exportMarkdown(network: "HomeWiFi")
+        #expect(md.contains("# Hopwatch Network Activity History"))
+        #expect(md.contains("**Network:** HomeWiFi"))
+        #expect(md.contains("Packet loss to router"))
+        #expect(md.contains("G1"))
+
+        store.clear()
+        #expect(store.events.isEmpty)
+        #expect(store.exportCSV().components(separatedBy: .newlines).count == 1)
+        try? FileManager.default.removeItem(at: tempDir)
+    }
 }
+

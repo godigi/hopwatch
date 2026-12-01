@@ -206,7 +206,11 @@ struct MonitorSample: Decodable, Sendable {
             get {
                 if let explicit = explicitMine { return explicit }
                 guard let nid = historyJoinID ?? id else { return false }
-                return Defaults.networkOwned.contains(nid) || (self.id.map { Defaults.networkOwned.contains($0) } ?? false)
+                if Defaults.networkOwned.contains(nid) { return true }
+                if let id, Defaults.networkOwned.contains(id) { return true }
+                if let canonical = HopwatchGUI.NetworkIdentity.canonical(nid),
+                   Defaults.networkOwned.contains(canonical) { return true }
+                return false
             }
             set {
                 explicitMine = newValue
@@ -235,11 +239,13 @@ struct MonitorSample: Decodable, Sendable {
         /// null-vs-0 discipline in docs/JSON-SCHEMA.md exists because
         /// treating the first as the second produced false criticals.
         var lossPct: Double?
+        var lastProbeLossPct: Double?
         var rttAvgMs: Double?
         var rttJitterMs: Double?
 
         enum CodingKeys: String, CodingKey {
             case lossPct = "loss_pct"
+            case lastProbeLossPct = "last_probe_loss_pct"
             case rttAvgMs = "rtt_avg_ms"
             case rttJitterMs = "rtt_jitter_ms"
         }
@@ -247,11 +253,15 @@ struct MonitorSample: Decodable, Sendable {
 
     struct Internet: Decodable, Sendable {
         var lossPct: Double?
+        var lossPctAlt: Double?
+        var lastProbeLossPct: Double?
         var rttAvgMs: Double?
         var rttJitterMs: Double?
 
         enum CodingKeys: String, CodingKey {
             case lossPct = "loss_pct"
+            case lossPctAlt = "loss_pct_alt"
+            case lastProbeLossPct = "last_probe_loss_pct"
             case rttAvgMs = "rtt_avg_ms"
             case rttJitterMs = "rtt_jitter_ms"
         }
@@ -262,9 +272,11 @@ struct MonitorSample: Decodable, Sendable {
         var noise: Int?
         var snr: Int?
         var channel: String?
+        var txRate: Int?
 
         enum CodingKeys: String, CodingKey {
             case rssi, noise, snr, channel
+            case txRate = "tx_rate"
         }
     }
 
@@ -315,11 +327,13 @@ struct MonitorSample: Decodable, Sendable {
         var country: String?
         var countryISO: String?
         var captivePortal: Bool?
+        var captivePortalURL: String?
 
         enum CodingKeys: String, CodingKey {
             case ok, ip, isp, asn, city, country
             case countryISO = "country_iso"
             case captivePortal = "captive_portal"
+            case captivePortalURL = "captive_portal_url"
         }
     }
 
@@ -394,18 +408,21 @@ struct MonitorSample: Decodable, Sendable {
         // No rule firing is not the same as a successful check. Keep the
         // menu-bar indicator out of the green state until a router, internet,
         // or HTTPS reachability probe has actually produced evidence.
-        guard status.measurement == "measured" else { return .warning }
+        guard status.measurement == "measured" else { return .checking }
         switch status.severity {
         case "critical": return .critical
         case "warn":     return .warning
         default:
+            // The CLI's verdict, nothing else. `status.severity` is already
+            // the monitor's judgement of every figure in this sample against
+            // lib/thresholds.sh — including the ICMP-filtering and
+            // router-rate-limiting exemptions — so re-deriving "elevated
+            // loss" here from raw `loss_pct` with a cutoff of the GUI's own
+            // painted the menu-bar dot amber over a card the CLI had already
+            // called healthy. A figure that was not measured (`nil`) is
+            // likewise not evidence of anything, and is never read as 0 or
+            // as a loss.
             if status.degraded { return .warning }
-            let inetLoss = internet.lossPct ?? 0
-            let gwLoss = gateway.lossPct ?? 0
-            // Downstream validation: if internet is healthy (<= 1.0%), isolated router loss
-            // (< 20%) is control-plane rate limiting and does not degrade user traffic.
-            let loss = (inetLoss <= 1.0 && gwLoss < 20.0) ? inetLoss : max(inetLoss, gwLoss)
-            if loss > 2.0 { return .warning }
             return .healthy
         }
     }
@@ -510,6 +527,7 @@ extension MonitorSample.Gateway {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         lossPct = c.lenient(.lossPct)
+        lastProbeLossPct = c.lenient(.lastProbeLossPct)
         rttAvgMs = c.lenient(.rttAvgMs)
         rttJitterMs = c.lenient(.rttJitterMs)
     }
@@ -519,6 +537,8 @@ extension MonitorSample.Internet {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         lossPct = c.lenient(.lossPct)
+        lossPctAlt = c.lenient(.lossPctAlt)
+        lastProbeLossPct = c.lenient(.lastProbeLossPct)
         rttAvgMs = c.lenient(.rttAvgMs)
         rttJitterMs = c.lenient(.rttJitterMs)
     }
@@ -531,6 +551,7 @@ extension MonitorSample.WiFi {
         noise = c.lenient(.noise)
         snr = c.lenient(.snr)
         channel = c.lenient(.channel)
+        txRate = c.lenient(.txRate)
     }
 }
 
@@ -572,6 +593,7 @@ extension MonitorSample.PublicInfo {
         country = c.lenient(.country)
         countryISO = c.lenient(.countryISO)
         captivePortal = c.lenient(.captivePortal)
+        captivePortalURL = c.lenient(.captivePortalURL)
     }
 }
 
@@ -606,6 +628,10 @@ enum Health: Sendable {
     /// so without this case `currentHealth` fell through to it and left a
     /// green dot in the menu bar over a "Monitoring paused" card.
     case paused
+    /// The network connection is actively being determined (e.g. initial connection,
+    /// arriving on a new network, or baseline probing). Distinct from warning so
+    /// transient determination never creates false panic.
+    case checking
 
     var symbol: String {
         switch self {
@@ -613,6 +639,7 @@ enum Health: Sendable {
         case .warning:  return "exclamationmark.circle.fill"
         case .critical: return "xmark.circle.fill"
         case .paused:   return "pause.circle.fill"
+        case .checking: return "circle.dashed"
         }
     }
 
@@ -624,6 +651,7 @@ enum Health: Sendable {
         case .warning:  return "Network warning"
         case .critical: return "Network problem"
         case .paused:   return "Monitoring paused"
+        case .checking: return "Checking network connection"
         }
     }
 }

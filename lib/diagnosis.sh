@@ -81,6 +81,9 @@ diagnosis_run() {
     _router_hint="ask the network's owner"
     [ -n "${LINK_DHCP_ROUTER:-}" ] && _router_hint="try http://${LINK_DHCP_ROUTER} in a browser"
     add_diag critical N1c "$_where and it gave your Mac an address, but no way out to the internet. Networks in hotels, airports, cafés and offices usually do this until you open a browser and pass their sign-in or terms page — so start there: $_router_hint. If there's no sign-in page, the network handed out an address without a working route, and only its owner can fix that."
+    if declare -f repair_offer >/dev/null 2>&1; then
+      repair_offer N1c open-sign-in "Open Sign-in Page"
+    fi
   elif [ -z "$GATEWAY" ] && [ "${LINK_SELF_ASSIGNED:-0}" -eq 1 ]; then
     # DH-3 — joined, but nothing answered the request for an address, so
     # macOS made one up. It sits between N1c and N1 and is a third thing
@@ -175,12 +178,17 @@ diagnosis_run() {
     local _cur_band="${WIFI_SCAN_CURRENT_BAND:-}"
     local _cur_ch_num="${_cur_ch%% *}"
     local _is_24ghz=0
-    if [ -n "$_cur_ch_num" ] && is_numeric "$_cur_ch_num" \
+    if [ -n "$_cur_band" ]; then
+      case "$_cur_band" in
+        *5*|*6*) _is_24ghz=0 ;;
+        *2*)     _is_24ghz=1 ;;
+      esac
+    elif [[ "$_cur_ch" =~ (5|6)[[:space:]]*GHz ]]; then
+      _is_24ghz=0
+    elif [ -n "$_cur_ch_num" ] && is_numeric "$_cur_ch_num" \
        && [ "$_cur_ch_num" -ge "$THRESH_WIFI_24GHZ_MIN_CHANNEL" ] \
        && [ "$_cur_ch_num" -le "$THRESH_WIFI_24GHZ_MAX_CHANNEL" ]; then
       _is_24ghz=1
-    elif [ -n "$_cur_band" ]; then
-      case "$_cur_band" in (*2*) _is_24ghz=1 ;; esac
     fi
     if [ "$_is_24ghz" -eq 1 ]; then
       local _band_delta=$(( WIFI_RSSI - WIFI_CANDIDATE_5GHZ_RSSI ))
@@ -285,6 +293,10 @@ diagnosis_run() {
   # W5 is retired and no longer fires (docs/DIAGNOSIS-RULES.md#w5).
   if [ "$_gw_icmp_filtered" -eq 1 ]; then
     : # TCP-1 has already described this link.
+  elif [ "${CAPTIVE_PORTAL:-0}" -eq 1 ]; then
+    : # CP-1 owns the portal case. Router loss on an unauthenticated captive
+      # network is an artifact of the portal firewalling/dropping packets or
+      # dropping ICMP to the gateway, not a failing home router.
   elif loss_at_least "$GW_LOSS" "$THRESH_GW_LOSS_CRIT_PCT"; then
     if [ -n "$WIFI_RSSI" ] && is_numeric "$WIFI_RSSI" && [ "$WIFI_RSSI" -le "$THRESH_WIFI_RSSI_G1_DBM" ]; then
       add_diag critical G1 "Your Mac is losing ${GW_LOSS}% of the packets it sends to your router — the box that gives you internet in your home — not out on the wider internet. Your Wi-Fi signal here is weak (${WIFI_RSSI} dBm), which is almost certainly the cause. Try moving closer to the router, or switching to a closer access point if you have one."
@@ -296,7 +308,7 @@ diagnosis_run() {
       add_diag critical G2 "Your Mac is losing ${GW_LOSS}% of the packets it sends to your router — the box that gives you internet in your home — not out on the wider internet or with your provider. That is what the half-duplex ethernet link above causes, so fix the negotiation first rather than the router; collisions on a half-duplex link produce exactly this."
     elif [ "$IS_WIFI" -eq 1 ] && [ -n "$WIFI_RSSI" ] && is_numeric "$WIFI_RSSI" \
          && [ "$WIFI_RSSI" -ge "$THRESH_WIFI_ASYMMETRIC_MIN_RSSI" ]; then
-      add_diag critical G2 "Your Mac is losing ${GW_LOSS}% of the packets it sends to your router — the box that gives you internet in your home — not out on the wider internet or with your provider. The Wi-Fi signal your Mac hears from the router is strong (${WIFI_RSSI} dBm), so the likely cause is the router struggling to hear your Mac back — through walls or interference, since a router transmits far louder than a laptop can. Try moving closer to the router, and if it keeps happening, reboot the router (unplug it for 30 seconds, then plug it back in)."
+      add_diag critical G2 "Your Mac is losing ${GW_LOSS}% of the packets it sends to your router — the box that gives you internet in your home — not out on the wider internet or with your provider. Because the Wi-Fi signal your Mac hears from the router is strong (${WIFI_RSSI} dBm), wireless distance is ruled out: the router or access point hardware itself is overloaded, stalling, or rebooting (or, on hotel and guest networks that block router pings, the upstream provider connection is failing). Try rebooting the router (unplug it for 30 seconds, then plug it back in)."
     else
       add_diag critical G2 "Your Mac is losing ${GW_LOSS}% of the packets it sends to your router — the box that gives you internet in your home — not out on the wider internet or with your provider. Try rebooting the router (unplug it for 30 seconds, then plug it back in) or moving closer to it; on ethernet, check the cable."
     fi
@@ -455,14 +467,15 @@ diagnosis_run() {
       conn_capture_holder_evidence
       IFS='|' read -r _cn_name _ _cn_flows _cn_syn <<<"$(printf '%s\n' "${CONN_HOLDERS:-}" | head -1)"
       # Name an app only when it holds a large enough share of all the
-      # Mac's open and half-open flows AND enough of them in absolute terms
-      # (THRESH_CONN_HOLDER_MIN_FLOWS) AND resolves to a regular GUI app the
-      # user can quit. Anything else names nothing and offers no button: the
-      # sentence and the button must agree, as in SOCK-1.
+      # Mac's open and half-open flows (THRESH_CONN_HOLDER_SHARE_PCT) AND
+      # enough of them in absolute terms (THRESH_CONN_HOLDER_MIN_FLOWS), AND
+      # resolves to a regular GUI app the user can quit. Anything else names
+      # nothing and offers no button: the sentence and the button must agree,
+      # as in SOCK-1.
       if [ -n "$_cn_name" ] && [ -n "${CONN_HOLDER_APP_BUNDLE:-}" ] \
          && is_numeric "$_cn_flows" && [ "$_cn_flows" -ge "$THRESH_CONN_HOLDER_MIN_FLOWS" ] \
          && is_numeric "${CONN_HOLDER_TOP_SHARE_PCT:-}" \
-         && [ "$CONN_HOLDER_TOP_SHARE_PCT" -ge "$THRESH_SOCK_HOLDER_SHARE_PCT" ]; then
+         && [ "$CONN_HOLDER_TOP_SHARE_PCT" -ge "$THRESH_CONN_HOLDER_SHARE_PCT" ]; then
         _cn_app_bundle="$CONN_HOLDER_APP_BUNDLE"
         _cn_app_name="${CONN_HOLDER_APP_NAME:-$_cn_name}"
       fi
@@ -739,7 +752,7 @@ diagnosis_run() {
       add_diag critical L1 "Your internet connection is dropping a large share of the traffic you send over it — ${INET_LOSS}% to ${INET_TARGET} and ${INET_LOSS_ALT}% to ${INET_TARGET_ALT} — while your own router is answering cleanly. Expect pages that hang half-loaded, video calls that freeze and drop, and downloads that crawl or stall. Because the router is fine and both independent test targets agree, the fault is past your front door: the line into your home, the modem, or your ISP. Reboot the modem once; if it comes back, report the loss figures to your ISP — that is the number that gets an engineer sent out."
     elif loss_at_least "$INET_LOSS" "$LOSS_WARN_PCT" \
          || loss_at_least "$INET_LOSS_ALT" "$LOSS_WARN_PCT"; then
-      add_diag warn L2 "Your connection is losing some traffic on the way to the internet (${INET_LOSS:-?}% to ${INET_TARGET}, ${INET_LOSS_ALT:-?}% to ${INET_TARGET_ALT}) even though your router itself is clean. You'll notice it as calls that glitch for a second, pages that occasionally stall before loading, and stuttering video. It is not bad enough to break the connection, and it may come and go with the time of day if your ISP's local segment is congested. Worth re-running netdiag when it feels worst, and worth reporting if it persists."
+      add_diag warn L2 "Your connection is losing some traffic on the way to the internet (${INET_LOSS:-?}% to ${INET_TARGET}, ${INET_LOSS_ALT:-?}% to ${INET_TARGET_ALT}) while your router isn't dropping packets. You'll notice it as calls that glitch for a second, pages that occasionally stall before loading, and stuttering video. It is not bad enough to break the connection, and it may come and go with the time of day if your ISP's local segment is congested. Worth re-running netdiag when it feels worst, and worth reporting if it persists."
     fi
   fi
 

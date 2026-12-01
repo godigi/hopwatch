@@ -22,6 +22,8 @@ final class HistoryStore {
     /// User-assigned display names, keyed by the group's stable key (the
     /// `mac:` component where one exists).
     private(set) var customNames: [String: String] = Defaults.networkNames
+    /// User-assigned notes per network, keyed by the canonical network key.
+    private(set) var customNotes: [String: String] = Defaults.networkNotes
     /// Manual merges: member group key → the key it was merged into. The
     /// honest fallback for the cases the bridge heuristic left apart, since
     /// a wrong automatic merge silently corrupts a chart while a missing
@@ -46,6 +48,17 @@ final class HistoryStore {
     private static func migrateRawKeys(_ dict: [String: String]) -> [String: String] {
         var out = dict
         for (key, value) in dict {
+            if key.hasPrefix("gw:") || key.contains(":gw=") || NetworkIdentity.isPrivateOrLocalGateway(key) {
+                out.removeValue(forKey: key)
+                continue
+            }
+            if key.hasPrefix("ssid:") {
+                let originalSSID = String(key.dropFirst(5))
+                if value == originalSSID {
+                    out.removeValue(forKey: key)
+                    continue
+                }
+            }
             guard let canonical = NetworkIdentity.canonical(key), canonical != key else { continue }
             if out[canonical] == nil { out[canonical] = value }
             out.removeValue(forKey: key)
@@ -53,7 +66,15 @@ final class HistoryStore {
         return out
     }
 
-    init() {
+    private let cacheDirectory: URL?
+    private let logDirectory: URL
+
+    init(
+        cacheDirectory: URL? = StoreDiskCache.defaultCacheDirectory(),
+        logDirectory: URL = StoreDiskCache.resolveLogDirectory()
+    ) {
+        self.cacheDirectory = cacheDirectory
+        self.logDirectory = logDirectory
         // Reads first, migration second, so the migrated shape is what
         // both the store and Defaults hold from here on.
         let names = Self.migrateRawKeys(Defaults.networkNames)
@@ -72,6 +93,15 @@ final class HistoryStore {
         var d = HistoryDocument.empty
         d.runs = runs
         document = d
+        rebuildFoldedKeys()
+        purgeCorruptedSSIDRenames()
+    }
+
+    func adoptDocumentForTesting(_ doc: HistoryDocument) {
+        document = doc
+        rebuildFoldedKeys()
+        purgeCorruptedSSIDRenames()
+        canonicalIDCache.removeAll()
     }
 
     /// Bumped by every `load()`. Loads overlap (a network event, a wake and
@@ -97,12 +127,38 @@ final class HistoryStore {
             if loadsInFlight == 0 { isLoading = false }
         }
         do {
-            let loaded = try await NetdiagRunner.history()
+            let loaded: HistoryDocument
+            let fingerprint: String?
+            if case .modern(let caps) = await CapabilityStore.shared.current(),
+               caps.supports(CapabilityStore.Feature.history.rawValue) {
+                fingerprint = StoreDiskCache.currentFingerprint(
+                    logDirectory: logDirectory,
+                    cliVersion: caps.version,
+                    binaryPath: BinaryLocator.resolve()
+                )
+            } else {
+                fingerprint = nil
+            }
+
+            if let fingerprint,
+               let cachedData = StoreDiskCache.readHistory(in: cacheDirectory, expectedFingerprint: fingerprint),
+               let cachedDoc = try? JSONDecoder().decode(HistoryDocument.self, from: cachedData) {
+                loaded = cachedDoc
+            } else {
+                let fresh = try await NetdiagRunner.historyRaw()
+                loaded = fresh.document
+                if let fingerprint {
+                    StoreDiskCache.writeHistory(fresh.data, fingerprint: fingerprint, in: cacheDirectory)
+                }
+            }
+
             guard generation > publishedGeneration else { return }
             publishedGeneration = generation
             document = loaded
             lastError = nil
             lastLoadedAt = Date()
+            rebuildFoldedKeys()
+            purgeCorruptedSSIDRenames()
             // A fresh document invalidates every memoized median: the
             // store may have grown new runs, and stale numbers under a
             // "computed once" cache are worse than the repeated scan it
@@ -123,13 +179,22 @@ final class HistoryStore {
     // MARK: - Naming
 
     func customName(for networkID: String) -> String? {
+        if networkID.hasPrefix("gw:") || NetworkIdentity.isPrivateOrLocalGateway(networkID) {
+            return nil
+        }
         let key = canonicalID(networkID)
+        if key.hasPrefix("gw:") || NetworkIdentity.isPrivateOrLocalGateway(key) {
+            return nil
+        }
         return customNames[key]
     }
 
     func displayName(for networkID: String) -> String {
         let key = canonicalID(networkID)
-        if let custom = customNames[key], !custom.isEmpty { return custom }
+        if !key.hasPrefix("gw:") && !NetworkIdentity.isPrivateOrLocalGateway(key),
+           let custom = customNames[key], !custom.isEmpty {
+            return custom
+        }
         if let net = document.networks.first(where: { $0.id == key }) {
             // Prefer a recorded SSID (available only when Location was
             // granted at scan time) over the CLI's label, which is the
@@ -146,24 +211,87 @@ final class HistoryStore {
     /// not a diagnostic judgment: the full label stays in the document,
     /// and `haystack(for:)` in NetworksView still searches the raw value.
     static func cleanLabel(_ label: String) -> String {
-        if let range = label.range(of: " via ") {
-            return String(label[..<range.lowerBound])
+        var result = label
+        if result.hasPrefix("ssid:") {
+            result = String(result.dropFirst(5))
         }
-        return label
+        if let range = result.range(of: " via ") {
+            return String(result[..<range.lowerBound])
+        }
+        return result
     }
 
     func rename(_ networkID: String, to name: String) {
+        if networkID.hasPrefix("gw:") || NetworkIdentity.isPrivateOrLocalGateway(networkID) {
+            return
+        }
         let key = canonicalID(networkID)
+        if key.hasPrefix("gw:") || NetworkIdentity.isPrivateOrLocalGateway(key) {
+            return
+        }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { customNames.removeValue(forKey: key) } else { customNames[key] = trimmed }
         Defaults.networkNames = customNames
         invalidateNetworkCaches()
     }
 
+    /// Retrieves user-assigned notes for a network.
+    func note(for networkID: String) -> String? {
+        let key = canonicalID(networkID)
+        return customNotes[key] ?? customNotes[networkID]
+    }
+
+    /// Persists or clears user-assigned notes for a network.
+    func setNote(_ note: String?, for networkID: String) {
+        let key = canonicalID(networkID)
+        var notes = customNotes
+        if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            notes[key] = note
+        } else {
+            notes.removeValue(forKey: key)
+            notes.removeValue(forKey: networkID)
+        }
+        customNotes = notes
+        Defaults.networkNotes = notes
+        invalidateNetworkCaches()
+    }
+
+    /// Exports all recorded historical runs for a network as a standard CSV report.
+    func exportNetworkHistoryCSV(networkID: String) -> String {
+        let runs = self.runs(networkID: networkID, window: .all)
+        let netName = displayName(for: networkID)
+        var lines: [String] = ["Timestamp,Network,Mode,Severity,GatewayRTT_ms,InternetRTT_ms,Loss_pct,Jitter_ms,Down_mbps,Up_mbps,Rules,RootCause"]
+        let isoFormatter = ISO8601DateFormatter()
+        for run in runs {
+            let ts = isoFormatter.string(from: run.date)
+            let mode = run.runMode ?? "check"
+            let sev = run.severity
+            let gwRTT = run.metrics["gateway_rtt_ms"].map { String(format: "%.1f", $0) } ?? ""
+            let inetRTT = run.metrics["inet_rtt_ms"].map { String(format: "%.1f", $0) } ?? ""
+            let loss = run.metrics["loss_pct"].map { String(format: "%.1f", $0) } ?? ""
+            let jit = run.metrics["gateway_jitter_ms"].map { String(format: "%.1f", $0) } ?? ""
+            let down = run.metrics["speed_down_mbps"].map { String(format: "%.1f", $0) } ?? ""
+            let up = run.metrics["speed_up_mbps"].map { String(format: "%.1f", $0) } ?? ""
+            let rulesStr = run.rules.joined(separator: "; ")
+            let cause = run.rootCause ?? ""
+            let escapedNet = csvField(netName)
+            let escapedRules = csvField(rulesStr)
+            let escapedCause = csvField(cause)
+            lines.append("\(ts),\(escapedNet),\(mode),\(sev),\(gwRTT),\(inetRTT),\(loss),\(jit),\(down),\(up),\(escapedRules),\(escapedCause)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func csvField(_ value: String) -> String {
+        "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
+    }
+
     func isOwned(networkID: String?) -> Bool {
         guard let networkID, !networkID.isEmpty else { return false }
         let key = canonicalID(networkID)
-        return Defaults.networkOwned.contains(key) || Defaults.networkOwned.contains(networkID)
+        return Defaults.networkOwned.contains(key)
+            || Defaults.networkOwned.contains(networkID)
+            || (NetworkIdentity.canonical(networkID).map { Defaults.networkOwned.contains($0) } ?? false)
     }
 
     func setOwned(_ owned: Bool, for networkID: String) {
@@ -178,23 +306,87 @@ final class HistoryStore {
         Defaults.networkOwned = set
     }
 
-    // MARK: - Manual merge
+    // MARK: - Weak-key folding & Manual merge
+
+    @ObservationIgnored
+    private var foldedKeys: [String: String] = [:]
+
+    private func rebuildFoldedKeys() {
+        var strong: [String: [String]] = [:]
+        var weak: Set<String> = []
+        var explicitBridges: [String: String] = [:]
+        for net in document.networks {
+            var used: [String] = []
+            for gw in net.gateways {
+                let key = "gw:\(gw)"
+                used.append(key)
+                if !NetworkIdentity.isPrivateOrLocalGateway(key) {
+                    weak.insert(key)
+                }
+            }
+            for ssid in net.ssids {
+                let key = "ssid:\(ssid)"
+                used.append(key)
+                weak.insert(key)
+            }
+            for b in net.bridgedFrom {
+                if let can = NetworkIdentity.canonical(b) {
+                    used.append(can)
+                    explicitBridges[can] = net.id
+                    if !NetworkIdentity.isPrivateOrLocalGateway(can) {
+                        weak.insert(can)
+                    }
+                }
+            }
+            strong[net.id] = used
+        }
+        var folded = NetworkIdentity.fold(strong, weak: weak)
+        folded.merge(explicitBridges) { _, explicit in explicit }
+        foldedKeys = folded
+    }
+
+    /// Automatically clean up any corrupted `ssid:` entries in `customNames`.
+    /// Caused when `adoptLiveSSIDAsNameIfNeeded` previously raced across a network switch,
+    /// adopting the new network's SSID onto the previous network's SSID key.
+    private func purgeCorruptedSSIDRenames() {
+        var cleaned = customNames
+        var changed = false
+        let allKnownSSIDs = Set(document.networks.flatMap(\.ssids))
+        for (key, value) in customNames where key.hasPrefix("ssid:") {
+            let originalSSID = String(key.dropFirst(5))
+            if value == originalSSID {
+                cleaned.removeValue(forKey: key)
+                changed = true
+                continue
+            }
+            if allKnownSSIDs.contains(value) && value != originalSSID {
+                cleaned.removeValue(forKey: key)
+                changed = true
+            }
+        }
+        if changed {
+            customNames = cleaned
+            Defaults.networkNames = cleaned
+            invalidateNetworkCaches()
+        }
+    }
 
     @ObservationIgnored
     private var canonicalIDCache: [String: String] = [:]
 
-    /// Follows the merge chain to the group a key ultimately belongs to.
+    /// Follows weak-key folding and the merge chain to the group a key ultimately belongs to.
     /// Bounded rather than recursive: a user who merges A→B and later B→A
     /// would otherwise hang the app on the next render.
     func canonicalID(_ networkID: String) -> String {
-        if let cached = canonicalIDCache[networkID] { return cached }
-        var current = networkID
+        let canonicalInput = NetworkIdentity.canonical(networkID) ?? networkID
+        if let cached = canonicalIDCache[canonicalInput] { return cached }
+        var current = foldedKeys[canonicalInput] ?? canonicalInput
         var hops = 0
         while let parent = manualMerges[current], parent != current, hops < 16 {
             current = parent
             hops += 1
         }
-        canonicalIDCache[networkID] = current
+        canonicalIDCache[canonicalInput] = current
         return current
     }
 
@@ -349,7 +541,15 @@ final class HistoryStore {
     /// two months of a dead connection.
     func series(metric: String, networkID: String?, window: HistoryWindow) -> [(Date, Double)] {
         runs(networkID: networkID, window: window)
-            .compactMap { run in run.metrics[metric].map { (run.date, $0) } }
+            .compactMap { run in
+                let val = run.metrics[metric]
+                    ?? (metric == "speed_down_mbps" ? run.metrics["speedtest.down_mbps"] : nil)
+                    ?? (metric == "speed_up_mbps" ? run.metrics["speedtest.up_mbps"] : nil)
+                    ?? (metric == "bufferbloat_gw_ms" ? run.metrics["bufferbloat.gw_delta_ms"] : nil)
+                    ?? (metric == "bufferbloat_inet_ms" ? run.metrics["bufferbloat.inet_delta_ms"] : nil)
+                    ?? (metric == "wifi_rssi_dbm" ? run.metrics["wifi_rssi"] : nil)
+                return val.map { (run.date, $0) }
+            }
             .sorted { $0.0 < $1.0 }
     }
 

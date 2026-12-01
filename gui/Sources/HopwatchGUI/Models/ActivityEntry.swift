@@ -65,6 +65,9 @@ struct ActivityEntry: Identifiable, Equatable {
     var notified: Bool = false
     var trafficEvidence: [AppTrafficEvidence] = []
     var attributionIncomplete: Bool = false
+    var fromValue: String? = nil
+    var toValue: String? = nil
+    var extraDetail: String? = nil
 }
 
 extension ActivityEntry {
@@ -117,6 +120,11 @@ extension ActivityEntry {
         var open: [Key: Episode] = [:]
         var loose: [NetworkEvent] = []
 
+        func canonicalNet(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            return NetworkIdentity.canonical(raw) ?? raw
+        }
+
         for event in chronological {
             if event.kind == "monitor-started" {
                 // A restart this app made itself, while running, on the same
@@ -144,14 +152,16 @@ extension ActivityEntry {
                 continue
             }
 
+            let net = canonicalNet(event.network)
+
             if event.kind == "rule-updated", let ruleID = event.ruleID {
-                let key = Key(network: event.network, ruleID: ruleID)
+                let key = Key(network: net, ruleID: ruleID)
                 if let evidence = event.evidence, open[key] != nil {
                     open[key]?.trafficEvidence.append(evidence)
                     open[key]?.lastSeen = event.date
                 } else if let evidence = event.evidence {
                     // The opening event may precede this view's rolling window.
-                    open[key] = Episode(ruleID: ruleID, network: event.network,
+                    open[key] = Episode(ruleID: ruleID, network: net,
                         kind: "rule-fired", summary: event.summary, start: event.date,
                         end: nil, lastSeen: event.date, isLowerBound: true,
                         trafficEvidence: [evidence])
@@ -167,7 +177,7 @@ extension ActivityEntry {
                 continue
             }
 
-            let key = Key(network: event.network, ruleID: ruleID)
+            let key = Key(network: net, ruleID: ruleID)
             switch event.kind {
             case "rule-fired":
                 if open[key] != nil {
@@ -179,7 +189,7 @@ extension ActivityEntry {
                     if let evidence = event.evidence { open[key]?.trafficEvidence.append(evidence) }
                     continue
                 }
-                open[key] = Episode(ruleID: ruleID, network: event.network, kind: event.kind,
+                open[key] = Episode(ruleID: ruleID, network: net, kind: event.kind,
                                     summary: event.summary, start: event.date,
                                     end: nil, lastSeen: event.date,
                                     isLowerBound: false,
@@ -209,7 +219,7 @@ extension ActivityEntry {
                     // then leaves `totalDuration` nil, so the row states the
                     // resolution and invents no duration for it.
                     episodes.append(Episode(
-                        ruleID: ruleID, network: event.network, kind: event.kind,
+                        ruleID: ruleID, network: net, kind: event.kind,
                         summary: event.summary, start: event.date,
                         end: event.date, lastSeen: event.date,
                         isLowerBound: false,
@@ -251,6 +261,9 @@ extension ActivityEntry {
                 existing.durationIsLowerBound || candidate.durationIsLowerBound
             existing.trafficEvidence += candidate.trafficEvidence
             existing.attributionIncomplete = existing.attributionIncomplete || candidate.attributionIncomplete
+            if candidate.fromValue != nil { existing.fromValue = candidate.fromValue }
+            if candidate.toValue != nil { existing.toValue = candidate.toValue }
+            if candidate.extraDetail != nil { existing.extraDetail = candidate.extraDetail }
             // nil + nil stays nil, so a day of never-paired events reports
             // no duration rather than a misleading zero.
             if let extra = candidate.totalDuration {
@@ -298,7 +311,10 @@ extension ActivityEntry {
                 id: key, kind: event.kind, summary: event.summary,
                 ruleID: event.ruleID, latest: event.date, earliest: event.date,
                 occurrences: 1, totalDuration: nil, isOngoing: false,
-                durationIsLowerBound: false))
+                durationIsLowerBound: false,
+                fromValue: event.fromValue,
+                toValue: event.toValue,
+                extraDetail: event.extraDetail))
         }
 
         return absorbAlerts(entries).values.map { entry in
@@ -345,16 +361,36 @@ extension ActivityEntry {
         _ entries: [String: ActivityEntry]) -> [String: ActivityEntry] {
         var result = entries
         for (key, entry) in entries where entry.kind == "alert" {
-            guard let ruleID = entry.ruleID else { continue }
-            let day = key.split(separator: "|").last.map(String.init) ?? ""
-            let ruleKey = "rule|\(ruleID)|\(day)"
-            guard var target = result[ruleKey] else { continue }
-            target.notified = true
-            // The alert lands after the rule's dwell, so it can be the
-            // newest thing in the group; keep the row dated by it.
-            target.latest = max(target.latest, entry.latest)
-            result[ruleKey] = target
-            result.removeValue(forKey: key)
+            if let ruleID = entry.ruleID, ruleID != "public-ip-changed" {
+                let day = key.split(separator: "|").last.map(String.init) ?? ""
+                let ruleKey = "rule|\(ruleID)|\(day)"
+                if var target = result[ruleKey] {
+                    target.notified = true
+                    target.latest = max(target.latest, entry.latest)
+                    result[ruleKey] = target
+                    result.removeValue(forKey: key)
+                    continue
+                }
+            }
+            if entry.ruleID == "public-ip-changed" || entry.summary == "Your public IP address changed" {
+                let day = key.split(separator: "|").last.map(String.init) ?? ""
+                let eventKeyPrefix = "event|public-ip-changed|"
+                if let matchingKey = result.keys.first(where: { $0.hasPrefix(eventKeyPrefix) && $0.hasSuffix(day) }) {
+                    var target = result[matchingKey]!
+                    target.notified = true
+                    target.latest = max(target.latest, entry.latest)
+                    if target.fromValue == nil { target.fromValue = entry.fromValue }
+                    if target.toValue == nil { target.toValue = entry.toValue }
+                    if target.extraDetail == nil { target.extraDetail = entry.extraDetail }
+                    result[matchingKey] = target
+                    result.removeValue(forKey: key)
+                } else {
+                    var cleanEntry = entry
+                    cleanEntry.kind = "public-ip-changed"
+                    cleanEntry.notified = false
+                    result[key] = cleanEntry
+                }
+            }
         }
         return result
     }
@@ -426,11 +462,32 @@ extension ActivityEntry {
             parts.append(occurrences > 1 ? "\(formatted) total" : "lasted \(formatted)")
         }
         if ruleID == "HOG-1", attributionIncomplete { parts.append("App attribution not recorded") }
+        if kind == "public-ip-changed" || summary.contains("Public IP") {
+            if let from = fromValue, let to = toValue {
+                var ipText = "\(from) → \(to)"
+                if let isp = extraDetail, !isp.isEmpty {
+                    ipText += " · \(isp)"
+                }
+                parts.append(ipText)
+            } else if let isp = extraDetail, !isp.isEmpty {
+                parts.append("ISP: \(isp)")
+            }
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// Presentation labels identify observed talkers without claiming causation.
     var displaySummary: String {
+        if kind == "gap" {
+            if let duration = totalDuration, duration >= 1 {
+                return "Mac was asleep (\(Self.duration(duration)))"
+            }
+            if let match = summary.range(of: #"\d+"#, options: .regularExpression),
+               let secs = Double(summary[match]), secs >= 1 {
+                return "Mac was asleep (\(Self.duration(secs)))"
+            }
+            return "Mac was asleep"
+        }
         guard ruleID == "HOG-1" else { return summary }
         let names = Set(trafficEvidence.map(\.identity))
         let prefix = kind == "rule-cleared" ? "Resolved: " : ""

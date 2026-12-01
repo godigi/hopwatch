@@ -100,12 +100,14 @@ enum StageResolver {
         /// the identical warn condition in amber.
         let severityRank: Int
         let id: String?
+        let isUrgent: Bool
         init(title: String, body: String, raisedAt: Date, rules: Set<String>,
-             severityRank: Int = 0, id: String? = nil) {
+             severityRank: Int = 0, id: String? = nil, isUrgent: Bool = true) {
             self.title = title; self.body = body
             self.raisedAt = raisedAt; self.rules = rules
             self.severityRank = severityRank
             self.id = id
+            self.isUrgent = isUrgent
         }
     }
 
@@ -132,6 +134,10 @@ enum StageResolver {
         /// Whether the in-flight scan is this network's arrival check.
         /// Meaningless when `isScanning` is false.
         let isArrivalCheck: Bool
+        /// True for quiet automatic background scans (`.alertTriggered`).
+        /// Keeps the active alert / live telemetry hero visible instead of
+        /// replacing the whole screen with "Running full check…".
+        let isBackgroundScan: Bool
         let monitoringEnabled: Bool
         let isPausedForAnyReason: Bool
         let pauseReason: String?
@@ -154,6 +160,7 @@ enum StageResolver {
         let degradedExperience: DegradedSnapshot?
         let settling: Bool
         init(isScanning: Bool, isArrivalCheck: Bool = false,
+             isBackgroundScan: Bool = false,
              monitoringEnabled: Bool,
              isPausedForAnyReason: Bool, pauseReason: String?,
              lastError: String?, monitorRunning: Bool,
@@ -165,6 +172,7 @@ enum StageResolver {
              settling: Bool = false) {
             self.isScanning = isScanning
             self.isArrivalCheck = isArrivalCheck
+            self.isBackgroundScan = isBackgroundScan
             self.monitoringEnabled = monitoringEnabled
             self.isPausedForAnyReason = isPausedForAnyReason
             self.pauseReason = pauseReason
@@ -181,6 +189,42 @@ enum StageResolver {
         }
     }
 
+    enum PillTone: Equatable, Sendable { case green, amber, red, blue, muted }
+    struct StatusPill: Equatable, Sendable { let text: String; let tone: PillTone }
+
+    /// Single source of truth for header status pills across DropdownView and MainWindow
+    /// so the pill never reads "Watching" green over a degraded/problem hero card.
+    static func statusPill(for stage: Stage) -> StatusPill {
+        switch stage {
+        case .testing, .arrived:
+            return StatusPill(text: "Checking", tone: .blue)
+        case .paused:
+            return StatusPill(text: "Paused", tone: .muted)
+        case .skewed:
+            return StatusPill(text: "Attention", tone: .amber)
+        case .noLink:
+            return StatusPill(text: "Problem", tone: .red)
+        case .notReporting:
+            return StatusPill(text: "Not reporting", tone: .amber)
+        case .checking:
+            return StatusPill(text: "Checking", tone: .muted)
+        case .alerted(let alert):
+            return alert.severityRank >= 3
+                ? StatusPill(text: "Problem", tone: .red)
+                : StatusPill(text: "Degraded", tone: .amber)
+        case .watching(.critical):
+            return StatusPill(text: "Problem", tone: .red)
+        case .watching(.warn):
+            return StatusPill(text: "Degraded", tone: .amber)
+        case .degraded(let deg):
+            return deg.isCritical
+                ? StatusPill(text: "Problem", tone: .red)
+                : StatusPill(text: "Degraded", tone: .amber)
+        case .resolved, .healthy:
+            return StatusPill(text: "Watching", tone: .green)
+        }
+    }
+
     /// The order of the guards is load-bearing and matches the precedence
     /// the dropdown has always had: a scan in progress, then a user pause,
     /// then a skewed CLI, then no link at all, then an already-active alert. An arrival check
@@ -191,7 +235,7 @@ enum StageResolver {
     /// `.watching` and `.healthy` — association and RSSI alone never earn a
     /// green all-clear.
     static func resolve(_ i: Inputs) -> Stage {
-        if i.isScanning { return i.isArrivalCheck ? .arrived : .testing }
+        if i.isScanning && !i.isBackgroundScan { return i.isArrivalCheck ? .arrived : .testing }
         if !i.monitoringEnabled { return .paused(nil) }
         if i.isPausedForAnyReason { return .paused(i.pauseReason) }
         if let error = i.lastError, !i.monitorRunning { return .skewed(error) }
@@ -204,7 +248,7 @@ enum StageResolver {
         // is judged on its own, longer, window) and ahead of the alert and
         // the severity: a sample that old is not evidence of anything.
         if i.sampleStale { return .notReporting }
-        if let alert = i.activeAlert { return .alerted(alert) }
+        if let alert = i.activeAlert, alert.isUrgent { return .alerted(alert) }
         if !i.monitorRunning || i.measurementState != "measured" || i.settling {
             return .checking
         }

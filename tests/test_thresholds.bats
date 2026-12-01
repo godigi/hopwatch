@@ -43,7 +43,9 @@ setup() {
            THRESH_NTP_DRIFT_CRIT_S THRESH_NTP_DRIFT_WARN_S \
            THRESH_DHCP_LEASE_WARN_S THRESH_BUFFERBLOAT_A_MS \
            THRESH_BUFFERBLOAT_B_MS THRESH_BUFFERBLOAT_C_MS \
-           THRESH_BUFFERBLOAT_D_MS THRESH_COMPARE_MIN_SAMPLES \
+           THRESH_BUFFERBLOAT_D_MS THRESH_BUFFERBLOAT_SATURATED_DELTA_MS \
+           THRESH_BUFFERBLOAT_DL_BYTES THRESH_BUFFERBLOAT_DL_MAX_TIME_SEC \
+           THRESH_COMPARE_MIN_SAMPLES \
            THRESH_COMPARE_TAIL_PCTL THRESH_MON_LOSS_CONFIRM_CYCLES \
            THRESH_SPEED_DROP_FACTOR THRESH_SPEED_CONFIRM_RUNS \
            THRESH_BASELINE_GW_RTT_FLOOR_MS \
@@ -75,7 +77,7 @@ setup() {
            THRESH_AWDL_BASE_RTT_MAX_MS THRESH_AWDL_SPIKE_RTT_MIN_MS \
            THRESH_AWDL_JITTER_MIN_MS THRESH_SOCK_HOLDER_SHARE_PCT \
            THRESH_MON_CONN_CONFIRM_CYCLES THRESH_CONN_RESOLVERS_TOGETHER \
-           THRESH_CONN_HOLDER_MIN_FLOWS \
+           THRESH_CONN_HOLDER_MIN_FLOWS THRESH_CONN_HOLDER_SHARE_PCT \
            THRESH_HOG_GW_RTT_MS THRESH_HOG_JITTER_MS THRESH_HOG_SAMPLE_S \
            THRESH_HOG_SNAPSHOTS THRESH_HOG_MIN_MBPS THRESH_HOG_LINK_SHARE_PCT \
            THRESH_HOG_UNKNOWN_CAPACITY_MBPS THRESH_HOG_DOMINANCE_PCT \
@@ -107,6 +109,15 @@ setup() {
   run grep -nE '(loss_at_least|loss_below) "\$[A-Z_]+" [0-9]+|-lt -?[1-9][0-9]* \]|-ge -?[1-9][0-9]* \]|-gt -?[1-9][0-9]* \]' \
     "$REPO/lib/diagnosis.sh"
   [ "$status" -ne 0 ] || { echo "inline cutoff in diagnosis.sh:"; echo "$output"; return 1; }
+}
+
+@test "no check module compares a loss figure against a literal" {
+  # lib/bufferbloat.sh once read `loss_at_least "$gw_loss" 100` while
+  # THRESH_ICMP_TOTAL_LOSS_PCT already named that exact boundary. Only
+  # diagnosis.sh and monitor.sh were scanned, so it went unnoticed. A loss
+  # comparison against a bare number is a cutoff wherever it lives.
+  run grep -nE '(loss_at_least|loss_below) "\$[A-Za-z_]+" [0-9]+' "$REPO"/lib/*.sh
+  [ "$status" -ne 0 ] || { echo "inline loss cutoff:"; echo "$output"; return 1; }
 }
 
 @test "lib/monitor.sh and lib/repairs.sh carry no inline numeric cutoff either" {

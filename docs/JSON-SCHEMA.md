@@ -773,9 +773,9 @@ it would accumulate forever.
   "network": {"id": "wifi:mac=10:98:5f:…", "label": "…",
               "group_id": "mac:10:98:5f:…"},
   "vpn":     {"active": false, "type": null, "name": null},
-  "gateway": {"loss_pct": 0.0, "rtt_avg_ms": 4.1},
-  "internet": {"loss_pct": 0.0, "rtt_avg_ms": 11.8},
-  "wifi":    {"rssi": null, "noise": null, "snr": null, "channel": null},
+  "gateway": {"loss_pct": 0.0, "last_probe_loss_pct": 0.0, "rtt_avg_ms": 4.1},
+  "internet": {"loss_pct": 0.0, "loss_pct_alt": 0.0, "last_probe_loss_pct": 0.0, "rtt_avg_ms": 11.8},
+  "wifi":    {"rssi": null, "noise": null, "snr": null, "channel": null, "tx_rate": null},
   "dns":     {"ok": true, "resolver": "192.168.15.1", "elapsed_ms": 12,
               "local_fail": false, "local": null},
   "tcp":     {"any_ok": true, "targets": [{"host": "1.1.1.1", "port": 443,
@@ -830,7 +830,7 @@ Older events lack attribution; a later capture must not be used to fill them.
   change, or an unparseable probe — never silently carries readings
   across a discontinuity.
 - **A `link.up: false` sample carries no measurement.** `gateway.*`,
-  `internet.*`, `jitter_ms`, `dns.*`, `tcp.*`, `wifi.{rssi,noise,snr,channel}`
+  `internet.*`, `jitter_ms`, `dns.*`, `tcp.*`, `wifi.{rssi,noise,snr,channel,tx_rate}`
   and every `public.*` field (including `ok` and `captive_portal`) are `null`
   (`tcp.targets` is `[]`), and `status.measurement` is `link-down`. These
   fields used to repeat the last good cycle's readings until a probe next
@@ -1526,6 +1526,7 @@ from stdin or the store.
 | `wifi.bssid` | masked | identifies the router |
 | `ipv6.global_addr` | masked | identifies the household |
 | `ipv6.gateway` | masked | EUI-64-derived from the router's MAC, so leaving it in republishes `interface.gateway_mac` sitting right next to it |
+| `netdiag_extras.target` (a positional `TARGET`), and wherever that name appears — `netdiag_extras.target_traceroute.target`, `dns[].name`, diagnosis prose | masked when it names something private | a single-label name (`nas`) or one ending `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.localdomain`, `.corp` or `.intranet` identifies a device on the household's own network. Matched as a whole name, case-insensitively, so `nas` does not mask the inside of `Nasdaq`. A public name such as `github.com` is kept: it identifies nobody, and masking it would delete the clue about which leg was measured. An IP literal follows the address rules below, not this one |
 | `watcher.program` | dropped, and scrubbed from prose | an absolute path under `$HOME`; the ND-1 summary quotes it |
 | `wifi_disconnects.events`, `hosts_file.suspicious_redirects` | dropped | raw log / hosts text — no secret matches a neighbour's BSSID or a private hostname |
 | any MAC address (`aa:bb:cc:dd:ee:ff`), anywhere | masked by a final sweep | a neighbour's BSSID identifies a device as surely as our own |

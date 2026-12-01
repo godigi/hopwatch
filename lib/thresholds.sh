@@ -264,17 +264,13 @@ THRESH_SOCK_HOLDER_SHARE_PCT=50
 # While a first failure is waiting for its confirmation the monitor
 # re-probes at the fast cadence rather than waiting out the 60 s medium tier.
 #
-# THRESH_CONN_HOLDER_MIN_FLOWS: the floor under THRESH_SOCK_HOLDER_SHARE_PCT
-# when naming the app. SOCK-1 needs no floor because exhausting ephemeral
-# ports takes thousands of sockets; CONN-1 has no such tell, so "holds most of
-# the UDP sockets and half-open connections" is true of any browser on a quiet
-# Mac (a handful of QUIC sockets is most of a handful). A torrent client that
-# floods a router's connection table holds hundreds (measured: 210 UDP
-# sockets and 67 connections stuck in SYN_SENT). Below this the top holder is
-# just a busy app and telling the user to quit it would be a guess.
+# THRESH_CONN_HOLDER_MIN_FLOWS & THRESH_CONN_HOLDER_SHARE_PCT: the floor
+# when naming the app. An app holding at least this many combined UDP/TCP flows
+# and this share of system flows is identified as the culprit.
 THRESH_CONN_RESOLVERS_TOGETHER=2
 THRESH_MON_CONN_CONFIRM_CYCLES=2
-THRESH_CONN_HOLDER_MIN_FLOWS=100
+THRESH_CONN_HOLDER_MIN_FLOWS=40
+THRESH_CONN_HOLDER_SHARE_PCT=40
 
 # HOG-1 — one app on this Mac is using up the connection. Judged from a
 # `nettop` capture (see lib/common.sh, hog_capture_evidence), and only after
@@ -555,6 +551,14 @@ THRESH_MON_GAP_MIN_S=60
 # regardless of this number. It bounds absence of evidence, never evidence.
 THRESH_MON_IDENTITY_HOLD_S=900
 
+# THRESH_MON_PUBLIC_RETRY_S: how soon the slow tier asks again after the
+# public-identity lookup (IP, ISP, country) came back empty, instead of
+# waiting out the whole MONITOR_SLOW_INTERVAL. The lookup is the monitor's
+# only external call, so the retry is short but not tight; it is also capped
+# at MONITOR_SLOW_INTERVAL, so a short test or custom interval is never
+# stretched by it.
+THRESH_MON_PUBLIC_RETRY_S=30
+
 # ── Bufferbloat grading ──────────────────────────────────────────────────
 # Waveform/DSLReports cutoffs for added latency under load, in ms:
 # A < 5, B < 30, C < 60, D < 200, F ≥ 200. B1/B2 warn at grade C and go
@@ -569,10 +573,33 @@ THRESH_BUFFERBLOAT_D_MS=200
 THRESH_BUFFERBLOAT_FAST_MBPS=150
 THRESH_BUFFERBLOAT_CONSTRAINED_MBPS=30
 
+# Saturated bufferbloat fallback: when loaded pings suffer total loss while
+# idle was healthy, the link queue is completely saturated/exhausted.
+# Assigned delta of 2000 ms ensures Grade F (>= THRESH_BUFFERBLOAT_D_MS).
+THRESH_BUFFERBLOAT_SATURATED_DELTA_MS=2000.0
+
+# 1 GB download target capped at 11 s bounds the bufferbloat load generation
+# so multi-hundred-megabit links stay loaded through the entire 9 s ping probe.
+THRESH_BUFFERBLOAT_DL_BYTES=1073741824
+THRESH_BUFFERBLOAT_DL_MAX_TIME_SEC=11
+
 # MTR — per-hop loss above this is interesting enough to display as loss.
 # A middle hop above this with a clean destination is classified as ICMP
 # rate limiting; the same boundary must be used by both branches.
 THRESH_MTR_HOP_LOSS_PCT=2
+
+# MTR run shape. mtr refuses a probe interval under 1 s unless it runs as
+# root ("non-root users cannot request an interval < 1.0 sec"), so there are
+# two shapes: the fast one (60 probes, 0.2 s apart, 12 s of traffic) that
+# root gets, and the slowest interval mtr allows everyone else, with fewer
+# probes so the run still ends inside its own timeout. One lost probe in
+# twenty reads as 5% on the slow shape.
+THRESH_MTR_COUNT=60
+THRESH_MTR_INTERVAL_S=0.2
+THRESH_MTR_TIMEOUT_S=20
+THRESH_MTR_UNPRIV_COUNT=20
+THRESH_MTR_UNPRIV_INTERVAL_S=1
+THRESH_MTR_UNPRIV_TIMEOUT_S=30
 
 # ── Default-route re-check [N1, N1c] ─────────────────────────────────────
 # How long to wait before re-reading the routing table when the first read

@@ -107,6 +107,7 @@ private enum VerifyHarness {
         runSnapshots()
         renderArrivalCards()
         renderRepairPanels()
+        renderDropdownSnapshots()
         print("")
         if failures.isEmpty {
             print("All checks passed.")
@@ -152,9 +153,21 @@ private enum VerifyHarness {
         equal(at(inputs(sampleHealth: nil, runHealth: .warning)), .warning,
               "no sample yet → the newest run's severity")
         equal(at(inputs(sampleHealth: nil, runHealth: nil)), .warning,
-              "nothing measured at all → warning, never green")
+              "nothing measured at all without checking flag → warning, never green")
+        equal(at(inputs(sampleHealth: .checking)), .checking,
+              "sample in checking measurement state → checking")
+        equal(at(.init(isScanning: true, isArrivalCheck: true, monitoringEnabled: true,
+                       isPausedForAnyReason: false, monitorRunning: true,
+                       sampleHealth: nil, runHealth: nil, isChecking: true)), .checking,
+              "arrival check on new network → checking, not warning")
+        equal(at(.init(isScanning: false, monitoringEnabled: true,
+                       isPausedForAnyReason: false, monitorRunning: true,
+                       sampleHealth: nil, runHealth: nil, isChecking: true)), .checking,
+              "determining baseline connection → checking, not warning")
         check(Health.paused.symbol != Health.healthy.symbol,
               "paused is distinguishable from healthy without colour")
+        check(Health.checking.symbol != Health.warning.symbol,
+              "checking is distinguishable from warning without colour")
         print("")
     }
 
@@ -1914,6 +1927,12 @@ private enum VerifyHarness {
         check(!ArrivalState.declined(depth: .full, reason: .hotspot, at: now)
                 .needsAttempt(now: now),
               "declined is a decision, not a failure, so it does not retry")
+        check(ArrivalState.declined(depth: .quick, reason: .unhealthy, at: now)
+                .needsAttempt(now: now),
+              "a check downgraded to quick for link health retries when healthy")
+        check(!ArrivalState.declined(depth: .quick, reason: .hotspot, at: now)
+                .needsAttempt(now: now),
+              "hotspot decline is a cost decision and does not retry")
 
         // A scan that crashed leaves .checking behind. Without a staleness
         // rule that network is wedged forever, which is the same class of
@@ -1964,6 +1983,9 @@ private enum VerifyHarness {
         check(ArrivalPolicy.decide(hasSample: false, severity: "ok",
                                    isExpensive: false, isConstrained: false) == .wait,
               "hasSample is what gates the decision, not the severity string")
+        check(ArrivalPolicy.decide(hasSample: true, severity: "critical",
+                                   isExpensive: false, isConstrained: false, isSettling: true) == .wait,
+              "settling connection waits for steady state rather than prematurely downgrading")
 
         check(ArrivalPolicy.decide(hasSample: true, severity: "ok",
                                    isExpensive: false, isConstrained: false) == .full,
@@ -2289,7 +2311,7 @@ private enum VerifyHarness {
                 ts: HistoryDocument.iso.string(from: ts),
                 runID: id,
                 networkID: "net1",
-                version: "1.18.0",
+                version: "1.24.1",
                 runMode: mode,
                 severity: severity,
                 diagnosisCount: rules.count,
@@ -2420,6 +2442,12 @@ private enum VerifyHarness {
         check(MenuBarStyle.allCases.contains(.dotAndPing), "MenuBarStyle.allCases includes .dotAndPing")
         check(MenuBarStyle.dotAndPing.rawValue == "dot+ping", "MenuBarStyle.dotAndPing rawValue is dot+ping")
         check(MenuBarStyle.dotAndPing.label == "Dot and ping time", "MenuBarStyle.dotAndPing label is Dot and ping time")
+        check(MenuBarStyle.allCases.contains(.dotPingAndLoss), "MenuBarStyle.allCases includes .dotPingAndLoss")
+        check(MenuBarStyle.dotPingAndLoss.rawValue == "dot+ping+loss", "MenuBarStyle.dotPingAndLoss rawValue is dot+ping+loss")
+        check(MenuBarStyle.dotPingAndLoss.label == "Dot, ping time, and packet loss", "MenuBarStyle.dotPingAndLoss label is Dot, ping time, and packet loss")
+        check(MenuBarLabel.formatLoss(lossPct: 0.0) == "0% loss", "formatLoss formats 0%")
+        check(MenuBarLabel.formatLoss(lossPct: 4.8) == "5% loss", "formatLoss rounds loss%")
+        check(MenuBarLabel.formatLoss(lossPct: nil) == nil, "formatLoss returns nil when unmeasured")
         check(MenuBarLabel.formatPing(internetRtt: 18.2, gatewayRtt: nil) == "18ms", "formatPing rounds internet RTT with ms")
         check(MenuBarLabel.formatPing(internetRtt: nil, gatewayRtt: 5.4) == "5ms", "formatPing falls back to gateway RTT")
         check(MenuBarLabel.formatPing(internetRtt: 25.1, gatewayRtt: 3.0) == "25ms", "formatPing prioritizes internet RTT")
@@ -2433,7 +2461,7 @@ private enum VerifyHarness {
         let inetFiltered = EffectiveLoss.Filtering(gatewayLeg: false, internetLeg: true)
         check(MenuBarLabel.formatPing(internetRtt: nil, gatewayRtt: 5.4, filtering: inetFiltered) == "5ms", "formatPing: internet filtered falls back to the gateway RTT")
         check(MenuBarLabel.formatPing(internetRtt: nil, gatewayRtt: nil, filtering: inetFiltered) == "TCP ok", "formatPing: internet filtered with no gateway RTT reads TCP ok")
-        check(MenuBarLabel.formatPing(internetRtt: nil, gatewayRtt: nil, filtering: gwFiltered) == "TCP ok", "formatPing: gateway filtered with nothing measured reads TCP ok")
+        check(MenuBarLabel.formatPing(internetRtt: nil, gatewayRtt: nil, filtering: gwFiltered) == nil, "formatPing: gateway filtered with nothing measured reads nil")
     }
 
     // MARK: - Diagnostic Share
@@ -2843,25 +2871,21 @@ private enum VerifyHarness {
         check(opt.level == .optimal, "55ms latency and 9ms jitter evaluate to .optimal")
         check(opt.tint == .green, "optimal stability has green tint")
 
-        let variable = ConnectionStability.evaluate(rtt: 40.0, jitter: 18.0, loss: 0.0)
-        check(variable.level == .variable, "moderate jitter evaluates to .variable")
-        check(variable.label == "Variable", "moderate jitter label is Variable")
+        let smallLoss = ConnectionStability.evaluate(rtt: 40.0, jitter: 18.0, loss: 5.0)
+        check(smallLoss.level == .optimal, "jitter and loss under the CLI's cutoffs stay .optimal")
 
-        let highJitter = ConnectionStability.evaluate(rtt: 30.0, jitter: 30.0, loss: 0.0)
-        check(highJitter.level == .variable, "high jitter evaluates to .variable")
-        check(highJitter.label == "High Jitter", "jitter > 25ms sets label to High Jitter")
+        let highJitter = ConnectionStability.evaluate(rtt: 30.0, jitter: 35.0, loss: 0.0)
+        check(highJitter.level == .variable, "jitter at the CLI's 30 ms cutoff evaluates to .variable")
+        check(highJitter.label == "High Jitter", "jitter over the cutoff sets label to High Jitter")
 
         let elevatedPing = ConnectionStability.evaluate(rtt: 95.0, jitter: 5.0, loss: 0.0)
-        check(elevatedPing.level == .variable, "rtt > 75ms evaluates to .variable")
-        let minorLoss = ConnectionStability.evaluate(rtt: 20.0, jitter: 2.0, loss: 2.5)
-        check(minorLoss.level == .variable, "loss between 1% and 4% evaluates to .variable")
-        check(minorLoss.label == "Minor Loss", "minor loss label is Minor Loss")
+        check(elevatedPing.level == .optimal, "latency alone is not rated: the CLI has no latency-only rule")
 
-        let unstableLoss = ConnectionStability.evaluate(rtt: 20.0, jitter: 2.0, loss: 5.0)
-        check(unstableLoss.level == .unstable, "loss > 4% evaluates to .unstable")
+        let packetLoss = ConnectionStability.evaluate(rtt: 20.0, jitter: 2.0, loss: 10.0)
+        check(packetLoss.level == .variable, "loss at the CLI's warn cutoff evaluates to .variable")
 
-        let unstableJitter = ConnectionStability.evaluate(rtt: 20.0, jitter: 60.0, loss: 0.0)
-        check(unstableJitter.level == .unstable, "jitter > 50ms evaluates to .unstable")
+        let unstableLoss = ConnectionStability.evaluate(rtt: 20.0, jitter: 2.0, loss: 20.0)
+        check(unstableLoss.level == .unstable, "loss at the CLI's critical cutoff evaluates to .unstable")
 
         // Moving jitter RFC 3550 fallback
         // Link up: `movingJitter` now averages only samples that describe a
@@ -3335,9 +3359,9 @@ private enum VerifyHarness {
         check(fBoth.filters(.gateway) && fBoth.filters(.internet), "both rules: both hops marked blocked")
         check(!fNone.any, "neither: no hop marked blocked")
 
-        // Internet ping cell: RTT unless the internet leg is filtered or nothing came back under TCP-1.
+        // Internet ping cell: RTT unless the internet leg is filtered.
         check(!PingReadout.internetShowsTCPOk(rtt: 25, filtering: fTcp1), "TCP-1 only with a measured internet RTT: the cell shows the RTT, not TCP ok")
-        check(PingReadout.internetShowsTCPOk(rtt: nil, filtering: fTcp1), "TCP-1 only with no internet RTT: TCP ok")
+        check(!PingReadout.internetShowsTCPOk(rtt: nil, filtering: fTcp1), "TCP-1 only with no internet RTT: not TCP ok (the cell shows no reply / dash)")
         check(PingReadout.internetShowsTCPOk(rtt: 25, filtering: fIcmp1), "ICMP-1: TCP ok even if an RTT is present")
         check(PingReadout.internetShowsTCPOk(rtt: nil, filtering: fIcmp1), "ICMP-1 with no RTT: TCP ok")
         check(PingReadout.internetShowsTCPOk(rtt: 25, filtering: fBoth), "both: TCP ok")
@@ -3526,8 +3550,8 @@ private enum VerifyHarness {
         check(connBrowsing?.verdict == .degraded, "CONN-1: browsing is degraded, not broken (new connections fail intermittently)")
         check(connBrowsing?.status == "Some new connections are failing", "CONN-1: the tile shows the CLI's own title")
         check(connBrowsing?.metric == "0% loss", "CONN-1: the tile's number is the clean ping figure")
-        check(connBrowsing?.consequence == "New connections from this Mac are being refused or dropped.",
-              "CONN-1: the consequence line is the first sentence of the CLI's blurb")
+        check(connBrowsing?.consequence == "New connections from this Mac are being refused or…",
+              "CONN-1: the consequence line condenses the CLI's first sentence to fit the card")
         let connSub = SuitabilityEngine.synthesizeDegradedExperience(
             items: connItems, monitorSample: connSample, currentJitter: 2,
             effectiveLoss: 0, lossFiltering: EffectiveLoss.filtering(sample: connSample))
@@ -3825,8 +3849,11 @@ private enum VerifyHarness {
     /// Render a SwiftUI view to an NSImage offscreen via NSHostingView +
     /// `cacheDisplay`. Captures the layer without a window for static
     /// content; called after launch so NSApplication is already up.
-    private static func renderImage(_ view: some View, size: NSSize) -> NSImage? {
+    private static func renderImage(_ view: some View, size: NSSize, appearance: NSAppearance? = nil) -> NSImage? {
         let hosting = NSHostingView(rootView: view)
+        if let appearance {
+            hosting.appearance = appearance
+        }
         hosting.frame = NSRect(origin: .zero, size: size)
         hosting.layoutSubtreeIfNeeded()
         guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
@@ -4030,6 +4057,66 @@ private enum VerifyHarness {
                 continue
             }
             writePNG(image, to: "\(dir)/repair-\(name).png", name: "repair-\(name)")
+        }
+    }
+
+    private static func renderDropdownSnapshots() {
+        print("Render dropdown snapshots:")
+        let dir = "/tmp/opencode/verify"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let coordinator = HopwatchCoordinator()
+
+        var sample = MonitorSample()
+        sample.network.label = "Home Wi-Fi"
+        sample.link.up = true
+        sample.link.type = "wifi"
+        sample.link.ssid = "Home Wi-Fi"
+        sample.link.interface = "en0"
+        sample.gateway.rttAvgMs = 4.2
+        sample.gateway.lossPct = 0
+        sample.internet.rttAvgMs = 18.5
+        sample.internet.lossPct = 0
+        sample.dns.ok = true
+        sample.tcp.anyOk = true
+        sample.publicInfo.ok = true
+        sample.publicInfo.country = "Brazil"
+        sample.publicInfo.countryISO = "BR"
+        sample.publicInfo.ip = "177.136.244.18"
+        sample.status.severity = "ok"
+        // The documented closed set is measured / unknown / link-down. "ok" is
+        // none of them, so the dropdown resolved to the "Checking" stage and
+        // the snapshot below was not the all-good state this fixture describes.
+        sample.status.measurement = "measured"
+        check(sample.health == .healthy,
+              "dropdown fixture is a measured, healthy sample (not the Checking stage)")
+        coordinator.handleSampleForTesting(sample)
+
+        let lightView = DropdownView()
+            .environment(coordinator)
+            .environment(coordinator.appSettings)
+            .environment(\.colorScheme, .light)
+        let hostingLight = NSHostingView(rootView: lightView)
+        hostingLight.layoutSubtreeIfNeeded()
+        let fittingHeight = hostingLight.fittingSize.height
+        let controller = NSHostingController(rootView: lightView)
+        let proposed = controller.sizeThatFits(in: NSSize(width: 420, height: 880))
+        check(
+            fittingHeight > 500 && fittingHeight < 880 && abs(proposed.height - fittingHeight) < 1.0,
+            "dropdown: MenuBarExtra hosting controller reports exact fitting height (\(Int(proposed.height))pt) without expanding to 880pt"
+        )
+        let height = max(fittingHeight, 600)
+        let size = NSSize(width: 420, height: height)
+
+        if let image = renderImage(lightView, size: size, appearance: NSAppearance(named: .aqua)) {
+            writePNG(image, to: "\(dir)/dropdown-light.png", name: "dropdown-light")
+        }
+
+        let darkView = DropdownView()
+            .environment(coordinator)
+            .environment(coordinator.appSettings)
+            .environment(\.colorScheme, .dark)
+        if let image = renderImage(darkView, size: size, appearance: NSAppearance(named: .darkAqua)) {
+            writePNG(image, to: "\(dir)/dropdown-dark.png", name: "dropdown-dark")
         }
     }
 

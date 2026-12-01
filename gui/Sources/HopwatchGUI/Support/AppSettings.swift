@@ -39,6 +39,9 @@ final class AppSettings {
     var pauseOnDisplaySleep: Bool {
         didSet { Defaults.pauseOnDisplaySleep = pauseOnDisplaySleep }
     }
+    var batterySaverCadence: Bool {
+        didSet { Defaults.batterySaverCadence = batterySaverCadence }
+    }
     var pauseOnBattery: Bool {
         didSet { Defaults.pauseOnBattery = pauseOnBattery }
     }
@@ -73,6 +76,9 @@ final class AppSettings {
     var autoCheckUpdates: Bool {
         didSet { Defaults.autoCheckUpdates = autoCheckUpdates }
     }
+    var autoDownloadAndInstallUpdates: Bool {
+        didSet { Defaults.autoDownloadAndInstallUpdates = autoDownloadAndInstallUpdates }
+    }
     var notificationsEnabled: Bool {
         didSet { Defaults.notificationsEnabled = notificationsEnabled }
     }
@@ -93,6 +99,18 @@ final class AppSettings {
     }
     var autoReconnectWiFi: Bool {
         didSet { Defaults.autoReconnectWiFi = autoReconnectWiFi }
+    }
+    var audioChimesEnabled: Bool {
+        didSet { Defaults.audioChimesEnabled = audioChimesEnabled }
+    }
+    var globalHotkeyEnabled: Bool {
+        didSet {
+            Defaults.globalHotkeyEnabled = globalHotkeyEnabled
+            GlobalHotkeyManager.shared.isEnabled = globalHotkeyEnabled
+        }
+    }
+    var plainEnglishEnabled: Bool {
+        didSet { Defaults.plainEnglishEnabled = plainEnglishEnabled }
     }
     var launchAtLogin: Bool {
         didSet {
@@ -134,6 +152,7 @@ final class AppSettings {
         mediumInterval = Defaults.mediumInterval
         slowInterval = Defaults.slowInterval
         pauseOnDisplaySleep = Defaults.pauseOnDisplaySleep
+        batterySaverCadence = Defaults.batterySaverCadence
         pauseOnBattery = Defaults.pauseOnBattery
         scanOnNewNetwork = Defaults.scanOnNewNetwork
         scanOnAlert = Defaults.scanOnAlert
@@ -144,14 +163,21 @@ final class AppSettings {
         hasOnboarded = Defaults.hasOnboarded
         locationBannerDismissed = Defaults.locationBannerDismissed
         autoCheckUpdates = Defaults.autoCheckUpdates
+        autoDownloadAndInstallUpdates = Defaults.autoDownloadAndInstallUpdates
         notificationsEnabled = Defaults.notificationsEnabled
         notificationScope = NotificationScope(rawValue: Defaults.notificationScope) ?? .all
         showInDock = Defaults.showInDock
         crashReportingEnabled = Defaults.crashReportingEnabled
         autoReconnectWiFi = Defaults.autoReconnectWiFi
+        audioChimesEnabled = Defaults.audioChimesEnabled
+        globalHotkeyEnabled = Defaults.globalHotkeyEnabled
+        plainEnglishEnabled = Defaults.plainEnglishEnabled
         launchAtLogin = SMAppService.mainApp.status == .enabled
         if showInDock {
             NSApp?.setActivationPolicy(.regular)
+        }
+        if globalHotkeyEnabled {
+            _ = GlobalHotkeyManager.shared.register()
         }
     }
 }

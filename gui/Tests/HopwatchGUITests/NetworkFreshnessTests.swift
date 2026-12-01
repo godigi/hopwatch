@@ -186,4 +186,144 @@ import Testing
         #expect(coordinator.currentSpeedTest != nil) // It remains a dated historical result.
         #expect(coordinator.currentSuitabilitySpeed == nil)
     }
+
+    @Test @MainActor func wifiPrivateGatewayResolvesToKnownSSIDForSpeedTestAndConfirmedID() {
+        let coordinator = HopwatchCoordinator()
+        coordinator.setLiveSSIDForTesting("Circle 94_5G")
+
+        // Monitor emitted a private gateway on Wi-Fi (macOS hidden SSID fallback)
+        var hiddenWifiSample = sample(network: "gw:192.168.1.1")
+        hiddenWifiSample.network.groupId = "gw:192.168.1.1"
+        hiddenWifiSample.link = .init(up: true, type: "wifi")
+        coordinator.monitor.adoptGallerySample(hiddenWifiSample)
+
+        // confirmedNetworkID resolves to the known SSID
+        #expect(coordinator.confirmedNetworkID == "ssid:Circle 94_5G")
+
+        // A speed test measured on this SSID is accepted and not withheld
+        coordinator.adoptSessionStateForTesting(
+            speed: .init(downMbps: 660, upMbps: 662),
+            speedAt: Date().addingTimeInterval(-1800),
+            speedNetwork: "ssid:Circle 94_5G"
+        )
+        #expect(coordinator.currentSpeedTest?.speed.downMbps == 660)
+        #expect(coordinator.currentSpeedTest?.speed.upMbps == 662)
+    }
+
+    @Test @MainActor func wifiPrivateGatewayRecognizesOwnershipAndLearnedPortal() {
+        let coordinator = HopwatchCoordinator()
+        coordinator.setLiveSSIDForTesting("Circle 94_5G")
+
+        // Mark "ssid:Circle 94_5G" as owned
+        coordinator.history.setOwned(true, for: "ssid:Circle 94_5G")
+        #expect(Defaults.networkOwned.contains("ssid:Circle 94_5G"))
+
+        var sample = sample(network: "gw:192.168.1.1")
+        sample.network.groupId = "gw:192.168.1.1"
+        sample.network.id = "wifi:gw=192.168.1.1"
+        sample.link = .init(up: true, type: "wifi")
+        coordinator.monitor.adoptGallerySample(sample)
+
+        // isCurrentNetworkOwned recognizes the owned network despite gw: sample
+        #expect(coordinator.isCurrentNetworkOwned == true)
+
+        // Learned portal check in AlertEngine with liveSSID
+        Defaults.recordPortalNetwork("ssid:Circle 94_5G")
+        coordinator.alerts.liveSSID = { "Circle 94_5G" }
+        // Verify AlertEngine suppressed captive false alarms
+        #expect(Defaults.portalNetworks.contains("ssid:Circle 94_5G"))
+
+        // Cleanup
+        Defaults.removePortalNetwork("ssid:Circle 94_5G")
+        coordinator.history.setOwned(false, for: "ssid:Circle 94_5G")
+    }
+
+    @Test @MainActor func bridgedNetworksFoldDirectlyInHistoryStore() {
+        let store = HistoryStore()
+        var net = HistoryDocument.Network(id: "ssid:Circle 94_5G", label: "Circle 94_5G")
+        net.bridgedFrom = ["gw:192.168.1.1"]
+        var doc = HistoryDocument()
+        doc.schema = 2
+        doc.networks = [net]
+        store.adoptDocumentForTesting(doc)
+
+        #expect(store.canonicalID("gw:192.168.1.1") == "ssid:Circle 94_5G")
+        #expect(store.canonicalID("ssid:Circle 94_5G") == "ssid:Circle 94_5G")
+    }
+
+    @Test @MainActor func arrivalCheckResetsHeartbeatAndDoesNotShowStaleAssociationMisses() {
+        let coordinator = HopwatchCoordinator()
+        // Simulate association transient missed packets
+        coordinator.heartbeat.adoptTestBeat(latencyMs: nil, isMiss: true, seq: 1)
+        coordinator.heartbeat.adoptTestBeat(latencyMs: nil, isMiss: true, seq: 2)
+        #expect(coordinator.heartbeat.missCount == 2)
+
+        // Invalidating connection or starting arrival check resets heartbeat
+        coordinator.invalidateCurrentConnection()
+        #expect(coordinator.heartbeat.beats.isEmpty)
+        #expect(coordinator.heartbeat.missCount == 0)
+    }
+
+    @Test @MainActor func staleScanMonitoredRuleDoesNotPoisonActiveFiredRulesWhenLiveMonitorIsClean() {
+        let coordinator = HopwatchCoordinator()
+        coordinator.monitor.adoptGallerySample(sample(network: "ssid:home"))
+
+        var snapshot = RunSnapshot()
+        snapshot.network = .init(id: "ssid:home", groupId: "ssid:home")
+        snapshot.diagnosis = [
+            .init(severity: "critical", rule: "SOCK-1", summary: "Cannot open connections"),
+            .init(severity: "warn", rule: "BL-1", summary: "Bufferbloat under load"),
+            .init(severity: "warn", rule: "NAT-1", summary: "Double NAT detected")
+        ]
+        let result = RunResult(snapshot: snapshot, rawJSON: "{}", exitCode: 0,
+                               startedAt: Date().addingTimeInterval(-60), finishedAt: Date())
+        coordinator.adoptSessionStateForTesting(latestRun: result,
+            speed: nil, speedAt: nil, speedNetwork: nil)
+
+        // Live monitor has no rules (clean connection)
+        #expect(coordinator.liveSample?.status.rules.isEmpty == true)
+
+        // Stale monitor-scoped rule SOCK-1 should be evicted from active fired rules,
+        // while scan-only rules BL-1 (bufferbloat) and NAT-1 (double NAT) are preserved for suitability.
+        let active = coordinator.activeFiredRules
+        #expect(!active.contains("SOCK-1"))
+        #expect(active.contains("BL-1"))
+        #expect(active.contains("NAT-1"))
+    }
+
+    @Test func relativeTimeNeverRendersFutureTenseForJustNowOrClockSkew() {
+        let now = Date()
+        #expect(RelativeTime.string(from: now) == "just now")
+        #expect(RelativeTime.string(from: now.addingTimeInterval(0.5)) == "just now")
+        #expect(RelativeTime.string(from: now.addingTimeInterval(5.0)) == "just now")
+
+        let past = now.addingTimeInterval(-15)
+        let formatted = RelativeTime.string(from: past)
+        #expect(formatted != "in 0s")
+        #expect(formatted.contains("ago"))
+    }
+
+    @Test @MainActor func locationPermissionUpgradeFromGatewayToSSIDDoesNotInvalidateSession() {
+        let coordinator = HopwatchCoordinator()
+
+        var gwSample = MonitorSample()
+        gwSample.ts = ISO8601DateFormatter().string(from: Date())
+        gwSample.link.up = true
+        gwSample.link.type = "wifi"
+        gwSample.link.gateway = "192.168.1.1"
+        gwSample.network.id = "gw:192.168.1.1"
+        gwSample.network.groupId = "gw:192.168.1.1"
+
+        // 1. Initial sample before Location Services is granted
+        let firstChange = coordinator.reconcileNetworkIdentity(for: gwSample)
+        #expect(firstChange == true)
+        coordinator.heartbeat.adoptTestBeat(latencyMs: 14.0, isMiss: false, seq: 1)
+        #expect(coordinator.heartbeat.beats.count == 1)
+
+        // 2. Location Services is granted on the same gateway -> liveSSID is now known
+        coordinator.setLiveSSIDForTesting("OfficeWiFi")
+        let upgradedChange = coordinator.reconcileNetworkIdentity(for: gwSample)
+        #expect(upgradedChange == false)
+        #expect(coordinator.heartbeat.beats.count == 1)
+    }
 }

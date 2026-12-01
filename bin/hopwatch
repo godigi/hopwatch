@@ -20,13 +20,20 @@
 # shellcheck disable=SC2034
 # shellcheck source-path=SCRIPTDIR/..
 
-# Require bash 5+. Re-exec under Homebrew bash if found, otherwise fail clean.
+# Require bash 5+. Re-exec under Homebrew/MacPorts/PATH bash 5+ if found, otherwise fail clean.
 if [ -z "${BASH_VERSION:-}" ] || [ "${BASH_VERSINFO[0]:-0}" -lt 5 ]; then
-  for _cand in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+  for _cand in /opt/homebrew/bin/bash /usr/local/bin/bash /opt/local/bin/bash; do
     if [ -x "$_cand" ]; then
       exec "$_cand" "$0" "$@"
     fi
   done
+  if _path_bash="$(command -v bash 2>/dev/null)" && [ -x "$_path_bash" ]; then
+    # shellcheck disable=SC2016 # BASH_VERSINFO must be evaluated by the target bash, not bash 3.2
+    _major="$("$_path_bash" -c 'printf "%s" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || printf '0')"
+    if [ "${_major:-0}" -ge 5 ]; then
+      exec "$_path_bash" "$0" "$@"
+    fi
+  fi
   printf 'hopwatch: requires bash 5+. Install with: brew install bash\n' >&2
   exit 3
 fi
@@ -125,8 +132,8 @@ LIB_DIR="${SCRIPT_DIR}/../lib"
 unset NETDIAG_RUN_ID
 unset HOPWATCH_RUN_ID
 
-HOPWATCH_VERSION="1.18.0"
-NETDIAG_VERSION="1.18.0"
+HOPWATCH_VERSION="1.24.1"
+NETDIAG_VERSION="1.24.1"
 
 _require_python3() {
   if ! command -v python3 >/dev/null 2>&1; then
@@ -622,6 +629,7 @@ fi
 if [ -n "$FOCUS" ] && [ "$WATCH" -eq 0 ] && [ "$SUMMARY" -eq 0 ]; then
   case "$FOCUS" in
     mtu)  [ "$QUICK" -eq 0 ] || { printf 'hopwatch: --mtu-only and --quick conflict (--quick skips the MTU probe)\n' >&2; exit 3; } ;;
+    wifi) [ "$QUICK" -eq 0 ] || { printf 'hopwatch: --wifi-only and --quick conflict (--quick skips the WiFi neighbourhood scan and disconnect history)\n' >&2; exit 3; } ;;
     bufferbloat) [ "$QUICK" -eq 0 ] || { printf 'hopwatch: --bufferbloat-only and --quick conflict (--quick skips the bufferbloat probe)\n' >&2; exit 3; } ;;
     ping) [ "$QUICK" -eq 0 ] || { printf 'hopwatch: --ping-only and --quick conflict (--quick skips the internet loss probe)\n' >&2; exit 3; } ;;
     # Same shape as the conflict above: a run whose only job is the speed
@@ -769,7 +777,7 @@ if [ "$INSTALL_WATCHER" -eq 1 ] || [ "$UNINSTALL_WATCHER" -eq 1 ] \
   [ "$INSTALL_RECORDER" -eq 1 ] && install_recorder_run
   [ "$UNINSTALL_RECORDER" -eq 1 ] && uninstall_recorder_run
   [ "$INSTALL_WATCHER" -eq 1 ] && install_watcher_run
-  uninstall_watcher_run
+  [ "$UNINSTALL_WATCHER" -eq 1 ] && uninstall_watcher_run
 fi
 if [ "$SUMMARY" -eq 1 ]; then
   # --summary now judges each metric line, so it needs the cutoffs, and
@@ -790,7 +798,7 @@ if [ "$HISTORY" -eq 1 ]; then
   # python and let argparse turn into an exit 2 — that status is reserved
   # for a real diagnosis.
   case "$HISTORY_LIMIT" in
-    ''|*[!0-9]*) printf 'netdiag: --history expects a run count (got: %s)\n' "$HISTORY_LIMIT" >&2; exit 3 ;;
+    ''|*[!0-9]*) printf 'hopwatch: --history expects a run count (got: %s)\n' "$HISTORY_LIMIT" >&2; exit 3 ;;
   esac
   # Every network row now carries metric_stats — median/p10/p90 over the
   # same population --show already judges runs against — and a judged
@@ -811,7 +819,7 @@ if [ "$SHOW" -eq 1 ]; then
   # wrapper can still tell "you typed it wrong" from "your network is
   # broken". Whether the id names a real run is history.py's question.
   if [ -z "$SHOW_ID" ]; then
-    printf 'netdiag: --show expects a run id (see --history)\n' >&2; exit 3
+    printf 'hopwatch: --show expects a run id (see --history)\n' >&2; exit 3
   fi
   # This is the mode where history.py judges one run against its network's
   # history, so it needs THRESH_COMPARE_*; main() now also requires the
@@ -865,7 +873,7 @@ except Exception:
 runs.sort(key=lambda r: r.get("ts") or "")
 print(runs[-1].get("id", "") if runs else "")' 2>/dev/null)"
     if [ -z "$_share_id" ]; then
-      printf 'netdiag: no stored run to share yet — run a check first\n' >&2
+      printf 'hopwatch: no stored run to share yet — run a check first\n' >&2
       exit 3
     fi
   fi
@@ -893,12 +901,22 @@ json.dump(doc["run"], sys.stdout)' 2>/dev/null \
     # share.py's own "not valid JSON" message would otherwise also print
     # here, on empty input cascading down from the failed lookup above —
     # true, but confusing next to the reason actually printed below.
-    printf 'netdiag: no stored run to share (id: %s)\n' "$_share_id" >&2
+    printf 'hopwatch: no stored run to share (id: %s)\n' "$_share_id" >&2
     exit 3
   fi
   exit 0
 fi
 if [ "$WATCH" -eq 1 ]; then
+  # watch_run runs each iteration through with_timeout, which lives in
+  # lib/common.sh. Without it every iteration died with "command not found"
+  # (exit 127) and the loop reported "iteration failed" forever. The loop
+  # itself writes nothing to a log, so LOG goes to /dev/null as in the
+  # --repair and --monitor branches.
+  LOG=/dev/null
+  # shellcheck source=lib/thresholds.sh
+  . "$LIB_DIR/thresholds.sh"
+  # shellcheck source=lib/common.sh
+  . "$LIB_DIR/common.sh"
   # shellcheck source=lib/watch.sh
   . "$LIB_DIR/watch.sh"
   watch_run
@@ -910,14 +928,14 @@ if [ "$MONITOR" -eq 1 ]; then
              MONITOR_MEDIUM_INTERVAL MONITOR_SLOW_INTERVAL MONITOR_COUNT; do
     case "${!_iv}" in
       ''|*[!0-9]*)
-        printf 'netdiag: %s expects a whole number of seconds (got: %s)\n' \
+        printf 'hopwatch: %s expects a whole number of seconds (got: %s)\n' \
           "$_iv" "${!_iv}" >&2; exit 3 ;;
     esac
   done
   for _iv in MONITOR_FAST_INTERVAL MONITOR_DEGRADED_INTERVAL \
              MONITOR_MEDIUM_INTERVAL MONITOR_SLOW_INTERVAL; do
     if [ "${!_iv}" -lt 1 ]; then
-      printf 'netdiag: %s must be at least 1 second\n' "$_iv" >&2; exit 3
+      printf 'hopwatch: %s must be at least 1 second\n' "$_iv" >&2; exit 3
     fi
   done
   # The monitor writes only to stdout: no log file, no baseline append,
@@ -932,11 +950,11 @@ if [ "$MONITOR" -eq 1 ]; then
   # usage error instead of silently dropping every event for days.
   if [ -n "$MONITOR_JOURNAL" ]; then
     if ! mkdir -p "$(dirname "$MONITOR_JOURNAL")" 2>/dev/null; then
-      printf 'netdiag: cannot create the directory for the journal at %s\n' "$MONITOR_JOURNAL" >&2
+      printf 'hopwatch: cannot create the directory for the journal at %s\n' "$MONITOR_JOURNAL" >&2
       exit 3
     fi
     if ! : >> "$MONITOR_JOURNAL" 2>/dev/null; then
-      printf 'netdiag: cannot write the journal at %s\n' "$MONITOR_JOURNAL" >&2
+      printf 'hopwatch: cannot write the journal at %s\n' "$MONITOR_JOURNAL" >&2
       exit 3
     fi
     export NETDIAG_MON_JOURNAL="$MONITOR_JOURNAL"
@@ -1004,7 +1022,7 @@ done
 # ── Header + orchestration ─────────────────────────────────────────────────
 # tell() always prints (except under --json) — the header is meant to
 # survive --quiet and default-compact mode.
-tell "${C_BOLD}netdiag${C_RESET}  ${C_DIM}$STAMP${C_RESET}"
+tell "${C_BOLD}hopwatch${C_RESET}  ${C_DIM}$STAMP${C_RESET}"
 tell "${C_DIM}log: $LOG${C_RESET}"
 
 # ── Focused runs (--*-only) ────────────────────────────────────────────────

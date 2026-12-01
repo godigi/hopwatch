@@ -37,6 +37,8 @@ struct NetworksView: View {
     @State private var selectedRunRoute: RunRoute?
     @State private var editingName = false
     @State private var draftName = ""
+    @State private var editingNoteForNetworkID: String? = nil
+    @State private var draftNoteText: String = ""
     @State private var mergeSource: HistoryDocument.Network?
     @State private var problemsOnly = false
 
@@ -110,10 +112,11 @@ struct NetworksView: View {
     /// "SPACEX-STARLINK via 192.168.50.1" still works even though
     /// `displayName` now strips the " via ..." suffix.
     private func haystack(for net: HistoryDocument.Network) -> String {
-        var parts: [String] = [store.displayName(for: net.id), net.label]
+        var parts: [String] = [store.displayName(for: net.id), net.label, net.id]
         parts += net.ssids
         parts += net.gateways
         parts += net.isps
+        parts += net.bridgedFrom
         return parts.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
@@ -122,6 +125,9 @@ struct NetworksView: View {
             listColumn
             Divider()
             detailColumn
+        }
+        .onAppear {
+            selectCurrentNetworkIfNeeded()
         }
         .task {
             if store.document.networks.isEmpty { await store.load() }
@@ -135,6 +141,7 @@ struct NetworksView: View {
             selectCurrentNetworkIfNeeded()
         }
         .onChange(of: selectedNetworkID) { old, new in
+            editingName = false
             if old != nil && new == nil { userDeselected = true }
             if new != nil { userDeselected = false }
         }
@@ -162,6 +169,35 @@ struct NetworksView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
+            }
+            if coordinator.linkIsWiFi && !coordinator.locationPermissions.isAuthorized
+                && (coordinator.liveSample?.link.ssid == nil || coordinator.liveSample?.link.ssid?.isEmpty == true) {
+                HStack(spacing: 6) {
+                    Image(systemName: "location.slash.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                    Text("SSIDs hidden by macOS")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(coordinator.locationPermissions.isDeniedOrRestricted ? "Settings" : "Enable") {
+                        if coordinator.locationPermissions.isDeniedOrRestricted {
+                            coordinator.locationPermissions.openSystemSettings()
+                        } else {
+                            coordinator.locationPermissions.requestOrOpenSettings()
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.blue)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+                .padding(.bottom, 2)
             }
             List(selection: $selectedNetworkID) {
                 if !store.isLoading && store.document.networks.isEmpty {
@@ -209,7 +245,28 @@ struct NetworksView: View {
     }
 
     private func networkListRow(_ net: HistoryDocument.Network, isActive: Bool) -> some View {
-        let mem = NetworkHistoryStore.memory(for: net, displayName: store.displayName(for: net.id))
+        let runs = allNetworkRuns(net)
+        let activeSpeed: (down: Double, up: Double)? = {
+            if isActive, let current = coordinator.currentSpeedTest, let down = current.speed.downMbps {
+                return (down: down, up: current.speed.upMbps ?? 0)
+            }
+            return nil
+        }()
+        let activeLive: (gatewayLatency: Double?, internetLatency: Double?, jitter: Double?)? = {
+            if isActive, let sample = coordinator.liveSample {
+                return (gatewayLatency: sample.gateway.rttAvgMs,
+                        internetLatency: sample.internet.rttAvgMs,
+                        jitter: coordinator.currentJitter ?? sample.gateway.rttJitterMs)
+            }
+            return nil
+        }()
+        let mem = NetworkHistoryStore.memory(
+            for: net,
+            displayName: store.displayName(for: net.id),
+            runs: runs,
+            activeSpeedTest: activeSpeed,
+            activeLiveMetrics: activeLive
+        )
         return HStack(alignment: .center, spacing: 8) {
             Image(systemName: networkTypeIcon(net))
                 .font(.system(size: 13, weight: .medium))
@@ -241,7 +298,17 @@ struct NetworksView: View {
                     }
                 }
 
-                if !mem.summaryChipText.isEmpty {
+                if let note = store.note(for: net.id), !note.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "note.text")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.blue)
+                        Text(note)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else if !mem.summaryChipText.isEmpty {
                     Text(mem.summaryChipText)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
@@ -288,17 +355,43 @@ struct NetworksView: View {
     // MARK: - Network overview (header + stats + controls + checks)
 
     private func networkOverview(_ net: HistoryDocument.Network) -> some View {
-        let runs = networkRuns(net)
-        let mem = NetworkHistoryStore.memory(for: net, displayName: store.displayName(for: net.id), runs: runs)
+        let runs = allNetworkRuns(net)
+        let isActive = isCurrent(net)
+        let activeSpeed: (down: Double, up: Double)? = {
+            if isActive, let current = coordinator.currentSpeedTest, let down = current.speed.downMbps {
+                return (down: down, up: current.speed.upMbps ?? 0)
+            }
+            return nil
+        }()
+        let activeLive: (gatewayLatency: Double?, internetLatency: Double?, jitter: Double?)? = {
+            if isActive, let sample = coordinator.liveSample {
+                return (gatewayLatency: sample.gateway.rttAvgMs,
+                        internetLatency: sample.internet.rttAvgMs,
+                        jitter: coordinator.currentJitter ?? sample.gateway.rttJitterMs)
+            }
+            return nil
+        }()
+        let mem = NetworkHistoryStore.memory(
+            for: net,
+            displayName: store.displayName(for: net.id),
+            runs: runs,
+            activeSpeedTest: activeSpeed,
+            activeLiveMetrics: activeLive
+        )
         let comp: NetworkComparison? = {
-            if isCurrent(net), let latest = coordinator.liveSample {
-                return NetworkHistoryStore.compare(sample: latest, baseline: mem)
+            if isActive, let latest = coordinator.liveSample {
+                return NetworkHistoryStore.compare(
+                    sample: latest,
+                    baseline: mem,
+                    fallbackDownMbps: coordinator.currentSpeedTest?.speed.downMbps
+                )
             }
             return nil
         }()
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 networkHeader(net)
+                networkNotesCard(net)
                 NetworkDetailCard(memory: mem, comparison: comp, showHeader: false, showCardTitle: true)
                 if !net.bridgedFrom.isEmpty {
                     HStack(spacing: 6) {
@@ -357,6 +450,15 @@ struct NetworksView: View {
                 if !editingName {
                     HStack(spacing: 8) {
                         Button {
+                            exportHistory(net)
+                        } label: {
+                            Label("Export CSV…", systemImage: "square.and.arrow.down")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Export all recorded checks for this network as CSV")
+
+                        Button {
                             editingName = true
                             draftName = store.displayName(for: net.id)
                         } label: {
@@ -385,71 +487,178 @@ struct NetworksView: View {
                 }
             }
 
-            // Subtitle metadata: Badges + SSID, Gateway, ISP, and date range seen
-            HStack(spacing: 6) {
-                if isCurrent(net) {
-                    HStack(spacing: 4) {
-                        Circle().fill(Color.green).frame(width: 6, height: 6)
-                        Text("Active Now")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.green)
+            // Subtitle metadata: Badges row, plus SSID / Gateway / ISP and date range seen
+            let isPortal = Defaults.portalNetworks.contains(net.id) || net.ssids.contains { Defaults.portalNetworks.contains("ssid:\($0)") }
+            let hasBadges = isCurrent(net) || isWiFi(net) || isEthernet(net) || net.synthesized || isPortal
+            if hasBadges {
+                HStack(spacing: 6) {
+                    if isCurrent(net) {
+                        HStack(spacing: 4) {
+                            Circle().fill(Color.green).frame(width: 6, height: 6)
+                            Text("Active Now")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.green.opacity(0.15), in: Capsule())
+                        .fixedSize()
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.green.opacity(0.15), in: Capsule())
-                    .fixedSize()
-                }
 
-                if isWiFi(net) {
-                    Label("Wi-Fi", systemImage: "wifi")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
+                    if isWiFi(net) {
+                        Label("Wi-Fi", systemImage: "wifi")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.1), in: Capsule())
+                            .fixedSize()
+                    } else if isEthernet(net) {
+                        Label("Ethernet", systemImage: "cable.connector")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.1), in: Capsule())
+                            .fixedSize()
+                    }
+
+                    if net.synthesized {
+                        Text("Inferred")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.1), in: Capsule())
+                            .help("Grouped by inference — these runs predate network identity, or were bridged by matching gateway and ISP.")
+                            .fixedSize()
+                    }
+
+                    if isPortal {
+                        HStack(spacing: 3) {
+                            Image(systemName: "lock.shield")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text("Portal")
+                                .font(.caption2.weight(.medium))
+                        }
+                        .foregroundStyle(.orange)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.1), in: Capsule())
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                        .help("This network requires a captive portal sign-in.")
                         .fixedSize()
-                } else if isEthernet(net) {
-                    Label("Ethernet", systemImage: "cable.connector")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.1), in: Capsule())
-                        .fixedSize()
+                    }
                 }
+            }
 
-                if net.synthesized {
-                    Text("Inferred")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.1), in: Capsule())
-                        .help("Grouped by inference — these runs predate network identity, or were bridged by matching gateway and ISP.")
-                        .fixedSize()
-                }
-
-                let subtitle = networkDetailSubtitle(net)
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                if net.firstSeenDate != nil, net.lastSeenDate != nil {
+            let subtitle = networkDetailSubtitle(net)
+            let hasDate = net.firstSeenDate != nil && net.lastSeenDate != nil
+            if !subtitle.isEmpty || hasDate {
+                HStack(spacing: 6) {
                     if !subtitle.isEmpty {
-                        Text("·")
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    if hasDate {
+                        if !subtitle.isEmpty {
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text("Seen \(dateRange(net))")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                     }
-                    Text("Seen \(dateRange(net))")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
                 }
             }
         }
+    }
+
+    // MARK: - Network Notes Card
+
+    @ViewBuilder
+    private func networkNotesCard(_ net: HistoryDocument.Network) -> some View {
+        let isEditing = editingNoteForNetworkID == net.id
+        let note = store.note(for: net.id)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "note.text")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.blue)
+                Text("Network Notes")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !isEditing {
+                    Button(note == nil ? "Add Note" : "Edit") {
+                        draftNoteText = note ?? ""
+                        editingNoteForNetworkID = net.id
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.blue)
+                }
+            }
+
+            if isEditing {
+                VStack(alignment: .trailing, spacing: 6) {
+                    TextField("Add notes, credentials or location details…", text: $draftNoteText, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(2...4)
+
+                    HStack(spacing: 6) {
+                        Button("Cancel") {
+                            editingNoteForNetworkID = nil
+                        }
+                        .controlSize(.small)
+
+                        Button("Save") {
+                            store.setNote(draftNoteText, for: net.id)
+                            editingNoteForNetworkID = nil
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            } else if let note, !note.isEmpty {
+                Text(note)
+                    .font(.callout)
+                    .foregroundStyle(Theme.ColorToken.ink)
+                    .padding(.top, 2)
+            } else {
+                Text("No custom notes saved for this network. Add notes for passwords, router locations, or IT policies.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
+                )
+        )
+    }
+
+    private func exportHistory(_ net: HistoryDocument.Network) {
+        let csv = store.exportNetworkHistoryCSV(networkID: net.id)
+        let safeName = store.displayName(for: net.id)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let name = "\(safeName)-history.csv"
+        DiagnosticReportSharing.saveFile(
+            content: csv,
+            defaultName: name,
+            contentType: .commaSeparatedText
+        )
     }
 
     // MARK: - Checks list (inline, no navigation push)
@@ -465,7 +674,7 @@ struct NetworksView: View {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text("CHECK HISTORY")
+                    Text("SAVED DIAGNOSTIC CHECKS")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -509,7 +718,7 @@ struct NetworksView: View {
                          ? "All recorded checks for this network passed without any detected warnings or disruptions."
                          : (checkScope == .fullOnly && !networkRuns(net).isEmpty
                             ? "No full checks recorded yet. Partial or speed-only runs exist."
-                            : "Run a check from the Home tab to analyze and record performance on this network."))
+                            : "Run a check from the Overview tab to analyze and record performance on this network."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -750,7 +959,7 @@ struct NetworksView: View {
     /// made, and never re-selects after they deliberately deselect.
     private func selectCurrentNetworkIfNeeded() {
         guard selectedNetworkID == nil, !userDeselected,
-              let currentID = coordinator.liveSample?.network.historyJoinID else { return }
+              let currentID = coordinator.confirmedNetworkID ?? coordinator.resolvedNetworkID(for: coordinator.liveSample) ?? coordinator.liveSample?.network.historyJoinID else { return }
         selectedNetworkID = store.canonicalID(currentID)
     }
 
@@ -784,7 +993,7 @@ struct NetworksView: View {
     }
 
     private func isCurrent(_ net: HistoryDocument.Network) -> Bool {
-        guard let id = coordinator.liveSample?.network.historyJoinID else { return false }
+        guard let id = coordinator.confirmedNetworkID ?? coordinator.resolvedNetworkID(for: coordinator.liveSample) ?? coordinator.liveSample?.network.historyJoinID else { return false }
         return store.canonicalID(id) == net.id
     }
 
@@ -797,6 +1006,10 @@ struct NetworksView: View {
             runs = runs.filter(isProblem)
         }
         return runs
+    }
+
+    private func allNetworkRuns(_ net: HistoryDocument.Network) -> [HistoryDocument.Run] {
+        store.runs(networkID: net.id, window: .all)
     }
 
     private func networkRuns(_ net: HistoryDocument.Network) -> [HistoryDocument.Run] {

@@ -63,9 +63,17 @@ SH
 #!/bin/sh
 printf 'networksetup %s\n' "$*" >>"$CALLS"
 if [ "$1" = "-listallhardwareports" ]; then
-  cat <<'EOF'
+  # A Mac with built-in Ethernet has its Wi-Fi on en1, not en0. The test
+  # picks the device with $STATE/wifi-device; the default is en0.
+  dev=en0
+  [ -f "$STATE/wifi-device" ] && dev="$(cat "$STATE/wifi-device")"
+  cat <<EOF
+Hardware Port: Ethernet
+Device: en9
+Ethernet Address: 00:11:22:33:44:99
+
 Hardware Port: Wi-Fi
-Device: en0
+Device: $dev
 Ethernet Address: 00:11:22:33:44:55
 EOF
   exit 0
@@ -106,8 +114,14 @@ SH
   chmod +x "$STUBS/osascript" "$STUBS/open" "$STUBS/lsappinfo" "$STUBS/networksetup" "$STUBS/ifconfig"
 }
 
+# `networksetup -listallhardwareports` is a read-only lookup of which device
+# is the Wi-Fi radio, made even on a dry run so the printed commands name the
+# real device. It changes nothing, so it does not count as "a system program
+# was called".
 no_calls() {
-  [ ! -s "$CALLS" ] || { echo "a system program was called:"; cat "$CALLS"; return 1; }
+  local made
+  made="$(grep -vFx 'networksetup -listallhardwareports' "$CALLS" 2>/dev/null || true)"
+  [ -z "$made" ] || { echo "a system program was called:"; printf '%s\n' "$made"; return 1; }
 }
 
 # ── --repair: dry run ────────────────────────────────────────────────────
@@ -141,6 +155,24 @@ no_calls() {
   [[ "$output" == *"networksetup -setairportpower en0 off"* ]]
   [[ "$output" == *"networksetup -setairportpower en0 on"* ]]
   no_calls
+}
+
+@test "reconnect-wifi targets the Wi-Fi device, not a hard-coded en0" {
+  printf 'en1\n' >"$STATE/wifi-device"
+  run "$NETDIAG" --repair=reconnect-wifi --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"networksetup -setairportpower en1 off"* ]]
+  [[ "$output" == *"networksetup -setairportpower en1 on"* ]]
+  [[ "$output" != *"en0"* ]]
+  no_calls
+}
+
+@test "a real reconnect-wifi on a Mac whose Wi-Fi is en1 toggles en1 and never en0" {
+  printf 'en1\n' >"$STATE/wifi-device"
+  REPAIR_WIFI_SETTLE_S=0 REPAIR_WIFI_REJOIN_WAIT_S=1 run "$NETDIAG" --repair=reconnect-wifi
+  grep -Fx 'networksetup -setairportpower en1 off' "$CALLS"
+  grep -Fx 'networksetup -setairportpower en1 on' "$CALLS"
+  ! grep -F 'setairportpower en0' "$CALLS"
 }
 
 @test "the sign-in page is the page both captive-portal probes fetch, defined once" {
@@ -488,7 +520,7 @@ assert [x['id'] for x in r] == ['restart-mac'], r
 
 @test "CP-1 offers open-sign-in, critical and warn alike" {
   load_diagnosis; diag_baseline
-  CAPTIVE_PORTAL=1 CAPTIVE_PORTAL_CODE=302 PUBLIC_OK=0
+  CAPTIVE_PORTAL=1 CAPTIVE_PORTAL_CODE=302 CAPTIVE_PORTAL_URL="http://192.168.1.1/login" PUBLIC_OK=0
   diagnosis_run >/dev/null
   run diagnosis_json
   printf '%s' "$output" | python3 -c "
@@ -615,7 +647,7 @@ assert all('repairs' not in x for x in d), d
 
 # ── The catalogue agrees with itself ─────────────────────────────────────
 
-@test "--rules-catalog names the repairs SOCK-1, CONN-1, HOG-1, CP-1, WF-1, WJ-1, DH-3 can offer, and only known ones" {
+@test "--rules-catalog names the repairs SOCK-1, CONN-1, HOG-1, CP-1, WF-1, WJ-1, DH-3, N1c can offer, and only known ones" {
   run "$NETDIAG" --rules-catalog
   [ "$status" -eq 0 ]
   local known
@@ -634,7 +666,8 @@ assert d['HOG-1']['repairs'] == ['quit-app'], d['HOG-1']
 assert d['WF-1']['repairs'] == ['reconnect-wifi'], d['WF-1']
 assert d['WJ-1']['repairs'] == ['reconnect-wifi'], d['WJ-1']
 assert d['DH-3']['repairs'] == ['reconnect-wifi'], d['DH-3']
-assert sum(1 for r in d.values() if 'repairs' in r) == 7
+assert d['N1c']['repairs'] == ['open-sign-in'], d['N1c']
+assert sum(1 for r in d.values() if 'repairs' in r) == 8
 " "$known"
 }
 
@@ -644,7 +677,7 @@ assert sum(1 for r in d.values() if 'repairs' in r) == 7
 # catalogue, and every catalogue entry is offered somewhere.
 @test "the catalogue's per-rule repairs are exactly the repair_offer calls in lib/" {
   local offers
-  offers="$(grep -hoE '^[[:space:]]*repair_offer [A-Z0-9-]+ [a-z-]+' "$REPO"/lib/*.sh | awk '{print $2" "$3}' | sort -u)"
+  offers="$(grep -hoE '^[[:space:]]*repair_offer [A-Za-z0-9-]+ [a-z-]+' "$REPO"/lib/*.sh | awk '{print $2" "$3}' | sort -u)"
   [ -n "$offers" ]
   run "$NETDIAG" --rules-catalog
   [ "$status" -eq 0 ]

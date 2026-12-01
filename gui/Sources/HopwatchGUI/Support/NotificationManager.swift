@@ -69,6 +69,11 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     /// with its own "— resolved", and "Wi-Fi Restored" over a slow-but-up
     /// link claims a reconnect that never happened.
     private(set) var announcedOutages: Set<String> = []
+    /// Tracks alerts whose `netdiag.<id>.resolved` banner is currently posted.
+    private(set) var announcedResolutions: Set<String> = []
+
+    static let captivePortalCategoryID = "CAPTIVE_PORTAL"
+    static let openPortalActionID = "OPEN_PORTAL_ACTION"
 
     /// Notification posting handler, overridable for testing
     var onPostNotification: ((_ id: String, _ title: String, _ body: String, _ isSilent: Bool) -> Void)?
@@ -77,6 +82,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     var onFetchSettings: (() async -> UNAuthorizationStatus)?
     var onRequestAuthorization: ((UNAuthorizationOptions) async throws -> Bool)?
     var onNotificationResponse: (() -> Void)?
+    var onNotificationAction: ((_ id: String, _ actionIdentifier: String) -> Void)?
 
     private let log = Logger(subsystem: "com.godigi.hopwatch", category: "notifications")
 
@@ -85,7 +91,20 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         self.scope = scope
         super.init()
         if Bundle.main.bundleIdentifier != nil {
-            UNUserNotificationCenter.current().delegate = self
+            let center = UNUserNotificationCenter.current()
+            center.delegate = self
+            let openAction = UNNotificationAction(
+                identifier: Self.openPortalActionID,
+                title: "Open Sign-In Page",
+                options: [.foreground]
+            )
+            let category = UNNotificationCategory(
+                identifier: Self.captivePortalCategoryID,
+                actions: [openAction],
+                intentIdentifiers: [],
+                options: []
+            )
+            center.setNotificationCategories([category])
         }
     }
 
@@ -96,9 +115,13 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        let identifier = response.notification.request.identifier
+        let actionIdentifier = response.actionIdentifier
+        nonisolated(unsafe) let finish = completionHandler
         Task { @MainActor in
+            self.onNotificationAction?(identifier, actionIdentifier)
             self.onNotificationResponse?()
-            completionHandler()
+            finish()
         }
     }
 
@@ -281,7 +304,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             return false
         }
 
-        if !replacing { lastNotifiedAt[id] = now }
+        if !replacing {
+            lastNotifiedAt[id] = now
+            clearResolvedNotification(id: id)
+        }
         // `announce: false` is for an event: something that happened and is
         // over (public IP changed). It has no fault to clear and no
         // resolution to announce, so recording it here would let the next
@@ -299,6 +325,9 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             content.title = title
             if !body.isEmpty { content.body = body }
             content.sound = replacing ? nil : .default
+            if id == "captive-portal" {
+                content.categoryIdentifier = Self.captivePortalCategoryID
+            }
 
             let request = UNNotificationRequest(identifier: "netdiag.\(id)", content: content, trigger: nil)
             UNUserNotificationCenter.current().add(request)
@@ -371,12 +400,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         return true
     }
 
-    /// Delivers a notification when a new version of Netdiag is available.
+    /// Delivers a notification when a new version of Hopwatch is available.
     @discardableResult
     func deliverUpdateNotification(version: String, shortNotes: String?) -> Bool {
-        guard notificationsEnabled else { return false }
+        guard notificationsEnabled, isAuthorized else { return false }
         let id = "netdiag.update.\(version)"
-        let title = "netdiag Update Available"
+        let title = "Hopwatch Update Available"
         let notesSnippet = (shortNotes != nil && !shortNotes!.isEmpty) ? " — \(shortNotes!)" : ""
         let body = "Version \(version) is available to install\(notesSnippet). Click to review."
 
@@ -406,10 +435,11 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
         guard notificationsEnabled && isAuthorized else { return }
 
+        announcedResolutions.insert(id)
         let resolvedTitle = "\(title) — resolved"
         if let handler = onPostNotification {
             handler("netdiag.\(id).resolved", resolvedTitle, "", true)
-        } else {
+        } else if Bundle.main.bundleIdentifier != nil {
             let content = UNMutableNotificationContent()
             content.title = resolvedTitle
             content.sound = nil
@@ -418,10 +448,16 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Removes any lingering "— resolved" notification for an alert that has re-fired.
+    func clearResolvedNotification(id: String) {
+        guard announcedResolutions.remove(id) != nil else { return }
+        removeNotification(id: "netdiag.\(id).resolved")
+    }
+
     private func removeNotification(id: String) {
         if let handler = onRemoveNotification {
             handler(id)
-        } else {
+        } else if Bundle.main.bundleIdentifier != nil {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
         }
     }
@@ -430,5 +466,6 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func clearAnnouncedFaults() {
         announcedFaults.removeAll()
         announcedOutages.removeAll()
+        announcedResolutions.removeAll()
     }
 }

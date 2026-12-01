@@ -77,6 +77,15 @@ enum Theme {
                 : NSColor(red: 0xe3/255.0, green: 0xe8/255.0, blue: 0xef/255.0, alpha: 1.0)
         }))
 
+        /// The backdrop for the dropdown menu bar panel.
+        /// Matches `--bg: #f6f8fb` from docs/design/hopwatch-menu.mockup.html in light
+        /// mode, and `windowBackgroundColor` in dark mode.
+        static let dropdownBackground = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor.windowBackgroundColor
+                : NSColor(red: 0xf6/255.0, green: 0xf8/255.0, blue: 0xfb/255.0, alpha: 1.0)
+        }))
+
         static let cardBackground = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 ? NSColor.quaternarySystemFill
@@ -92,6 +101,15 @@ enum Theme {
         static let nodeBackground = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 ? NSColor.windowBackgroundColor
+                : NSColor.white
+        }))
+
+        /// Explicit opaque backdrop for NavigationSplitView detail panes so
+        /// translucent `cardBackground` layers remain legible across light/dark modes
+        /// and offscreen snapshots.
+        static let detailBackground = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(calibratedWhite: 0.11, alpha: 1.0)
                 : NSColor.white
         }))
 
@@ -225,6 +243,7 @@ extension Health {
         case .warning:  return .yellow
         case .critical: return .red
         case .paused:   return .secondary
+        case .checking: return .blue
         }
     }
 
@@ -241,6 +260,29 @@ extension Health {
         // mean something. `secondaryLabelColor` reads as "off" in both
         // light and dark menu bars.
         case .paused:   return .secondaryLabelColor
+        case .checking: return .systemBlue
+        }
+    }
+}
+
+extension StageResolver.PillTone {
+    var color: Color {
+        switch self {
+        case .green: return Theme.ColorToken.green
+        case .amber: return Theme.ColorToken.amber
+        case .red:   return .red
+        case .blue:  return Theme.ColorToken.blue
+        case .muted: return Theme.ColorToken.muted
+        }
+    }
+
+    var background: Color {
+        switch self {
+        case .green: return Theme.ColorToken.greenWash
+        case .amber: return Theme.ColorToken.amberWash
+        case .red:   return Theme.ColorToken.redWash
+        case .blue:  return Theme.ColorToken.blueWash
+        case .muted: return Theme.ColorToken.neutralWash
         }
     }
 }

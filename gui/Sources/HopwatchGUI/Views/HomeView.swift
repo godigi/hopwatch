@@ -48,6 +48,22 @@ struct HomeView: View {
                     canShare: coordinator.supportsShare
                 )
 
+                if let feedback = shareFeedback {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Theme.ColorToken.green)
+                            .font(.system(size: 11))
+                        Text(feedback)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.ColorToken.ink)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.ColorToken.nodeBackground)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(Theme.ColorToken.line, lineWidth: 1))
+                }
+
                 // Location Banner (if location permissions are restricted on Wi-Fi)
                 locationWarningBanner
 
@@ -123,7 +139,8 @@ struct HomeView: View {
                     internetLoadedDelta: currentRunResult?.snapshot.bufferbloat.inetDeltaMs.map { String(format: "+%.0f ms", $0) },
                     bandChannelText: bandChannelText,
                     vpnActive: vpnActive,
-                    vpnKnown: coordinator.liveSample != nil || currentRunResult != nil,
+                    vpnKnown: !isMonitoringPaused && !coordinator.latestSampleIsStale && (coordinator.liveSample != nil || currentRunResult != nil),
+                    vpnUnknownText: vpnUnknownText,
                     vpnProvider: vpnProviderName,
                     publicIP: publicIPString,
                     pingTarget: pingTargetString,
@@ -231,16 +248,19 @@ struct HomeView: View {
                         onViewRawJSON: { showRawJSONSheet = true },
                         onCopyRedacted: { copyShareableReport() },
                         onSaveMarkdown: { saveMarkdownReport() },
-                        canShare: coordinator.supportsShare
+                        canShare: coordinator.supportsShare,
+                        canViewRawJSON: currentRunResult?.rawJSON != nil
                     )
                     .frame(maxWidth: .infinity)
                 }
+                .fixedSize(horizontal: false, vertical: true)
 
                 // 8. Dashboard Footer
                 DashboardFooterView()
             }
             .padding(24)
         }
+        .background(Theme.ColorToken.detailBackground)
         .sheet(isPresented: $showRawJSONSheet) {
             rawJSONSheet
         }
@@ -264,37 +284,7 @@ struct HomeView: View {
     // MARK: - Status Hero Section
 
     private var stage: StageResolver.Stage {
-        let degraded = SuitabilityEngine.synthesizeDegradedExperience(
-            items: suitabilityItems,
-            monitorSample: coordinator.liveSample,
-            currentJitter: coordinator.currentJitter,
-            effectiveLoss: coordinator.effectiveLoss,
-            lossFiltering: coordinator.lossFiltering
-        )
-        return StageResolver.resolve(.init(
-            isScanning: coordinator.isScanning,
-            isArrivalCheck: coordinator.isArrivalCheck,
-            monitoringEnabled: appSettings.monitoringEnabled,
-            isPausedForAnyReason: coordinator.monitor.isPausedForAnyReason,
-            pauseReason: coordinator.monitor.pauseReason,
-            lastError: coordinator.monitor.lastError,
-            monitorRunning: coordinator.monitor.isRunning,
-            activeAlert: coordinator.alerts.activeSorted.first.map {
-                StageResolver.AlertSnapshot(
-                    title: $0.title, body: $0.body,
-                    raisedAt: $0.raisedAt, rules: $0.rules,
-                    severityRank: $0.rules
-                        .map(coordinator.severityRank(forRuleID:)).max() ?? 0,
-                    id: $0.id)
-            },
-            severity: coordinator.liveSample?.status.severity ?? "ok",
-            linkUp: !linkDown,
-            sampleStale: coordinator.latestSampleIsStale,
-            measurementState: coordinator.liveSample?.status.measurement ?? "unknown",
-            activeResolution: coordinator.activeResolution?.snapshot,
-            degradedExperience: degraded,
-            settling: coordinator.isSettling
-        ))
+        coordinator.currentStage(monitoringEnabled: appSettings.monitoringEnabled)
     }
 
     @ViewBuilder
@@ -337,8 +327,16 @@ struct HomeView: View {
         case .noLink:
             let offline = coordinator.liveSample?.link.offline ?? coordinator.monitor.latest?.link.offline
             let rules = coordinator.monitor.latest?.status.rules ?? []
+            let isPortal = rules.contains("CP-1")
+                || (coordinator.currentNetworkRequiresPortal && (offline?.reason == "no-route" || rules.contains("N1c")))
+                || coordinator.isSystemCaptiveActive()
+
             let headline: String = {
-                if rules.contains("DH-3") {
+                if isPortal {
+                    return coordinator.wifiDisplayName.map { "Sign in to \($0)" } ?? "Sign in to Wi-Fi network"
+                } else if rules.contains("N1c") {
+                    return coordinator.rulesCatalog.catalog?["N1c"]?.title ?? "No route to internet"
+                } else if rules.contains("DH-3") {
                     return coordinator.rulesCatalog.catalog?["DH-3"]?.title ?? NoLinkCopy.headline
                 } else if rules.contains("WJ-1") {
                     return coordinator.rulesCatalog.catalog?["WJ-1"]?.title ?? NoLinkCopy.headline
@@ -350,6 +348,21 @@ struct HomeView: View {
             }()
 
             let subtitle: String = {
+                if isPortal {
+                    var text = "This network requires you to sign in before you can access the internet."
+                    if coordinator.hasCustomDNS {
+                        text += "\nCustom DNS is configured; if the portal doesn't open, your custom DNS may be blocking it."
+                    }
+                    return text
+                }
+                if rules.contains("N1c") {
+                    var text = coordinator.rulesCatalog.catalog?["N1c"]?.blurb
+                        ?? "Your Mac is associated with this network, but has no route to the internet."
+                    if coordinator.hasCustomDNS {
+                        text += "\nCustom DNS is configured; if this network has a captive portal, custom DNS may prevent the sign-in page from opening."
+                    }
+                    return text
+                }
                 var subtitleParts: [String] = []
                 if let line = offline?.statusLine {
                     subtitleParts.append(line)
@@ -371,22 +384,32 @@ struct HomeView: View {
             // firing rule that names, and only once the catalog has loaded.
             let reconnectRule = coordinator.reconnectRule(amongFiring: rules)
             let canReconnect = reconnectRule != nil
-            let actionTitle = canReconnect ? (coordinator.isRepairing ? "Reconnecting…" : "Reconnect Wi-Fi") : "Open Wi-Fi Settings"
-            let secTitle: String? = canReconnect ? "Open Wi-Fi Settings" : nil
+            let actionTitle: String = {
+                if isPortal {
+                    return "Open Sign-In Page"
+                } else if canReconnect {
+                    return coordinator.isRepairing ? "Reconnecting…" : "Reconnect Wi-Fi"
+                } else {
+                    return "Open Wi-Fi Settings"
+                }
+            }()
+            let secTitle: String? = (isPortal || canReconnect) ? "Open Wi-Fi Settings" : nil
 
             DashboardStatusHeroView(
-                iconName: NoLinkCopy.icon,
-                iconTint: Theme.ColorToken.red,
-                iconBackground: Theme.ColorToken.redWash,
+                iconName: isPortal ? "lock.shield" : NoLinkCopy.icon,
+                iconTint: isPortal ? Theme.ColorToken.amber : Theme.ColorToken.red,
+                iconBackground: isPortal ? Theme.ColorToken.amberWash : Theme.ColorToken.redWash,
                 headline: headline,
                 subtitle: subtitle,
-                statusPillText: "Offline",
-                statusPillTint: Theme.ColorToken.red,
-                statusPillBackground: Theme.ColorToken.redWash,
+                statusPillText: isPortal ? "Sign-in required" : "Offline",
+                statusPillTint: isPortal ? Theme.ColorToken.amber : Theme.ColorToken.red,
+                statusPillBackground: isPortal ? Theme.ColorToken.amberWash : Theme.ColorToken.redWash,
                 detectedTime: "Live",
                 actionTitle: actionTitle,
                 onAction: {
-                    if let reconnectRule {
+                    if isPortal {
+                        coordinator.openPortalPage()
+                    } else if let reconnectRule {
                         coordinator.reconnectWiFi(ruleID: reconnectRule)
                     } else if let url = URL(string: "x-apple.systempreferences:com.apple.wifi-settings-extension") ?? URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension") {
                         NSWorkspace.shared.open(url)
@@ -419,21 +442,31 @@ struct HomeView: View {
             let isCaptive = isCaptivePortalAlert(alert)
             let isRouter = isRouterAlert(alert)
 
-            DashboardStatusHeroView(
-                iconName: isCritical ? "exclamationmark.triangle.fill" : "exclamationmark.triangle",
-                iconTint: isCritical ? Theme.ColorToken.red : Theme.ColorToken.amber,
-                iconBackground: isCritical ? Theme.ColorToken.redWash : Theme.ColorToken.amberWash,
-                headline: alert.title,
-                subtitle: alert.body.isEmpty ? "Network problem detected" : alert.body,
-                statusPillText: isCritical ? "Critical alert" : "Active alert",
-                statusPillTint: isCritical ? Theme.ColorToken.red : Theme.ColorToken.amber,
-                statusPillBackground: isCritical ? Theme.ColorToken.redWash : Theme.ColorToken.amberWash,
-                detectedTime: "Detected \(RelativeTime.string(from: alert.raisedAt))",
-                actionTitle: isCaptive ? "Open Login Page" : (isRouter && routerAdminURL != nil ? "Open Router Admin Page" : nil),
-                onAction: isCaptive ? {
-                    if let url = URL(string: "http://captive.apple.com/hotspot-detect.html") {
-                        NSWorkspace.shared.open(url)
+            let alertSubtitle: String = {
+                if isCaptive {
+                    var text = "This network requires you to sign in before you can access the internet."
+                    if coordinator.hasCustomDNS {
+                        text += "\nCustom DNS is configured; if the portal doesn't open, your custom DNS may be blocking it."
                     }
+                    return text
+                }
+                let text = alert.body.isEmpty ? "Network problem detected" : alert.body
+                return text
+            }()
+
+            DashboardStatusHeroView(
+                iconName: isCaptive ? "lock.shield" : (isCritical ? "exclamationmark.triangle.fill" : "exclamationmark.triangle"),
+                iconTint: isCaptive ? Theme.ColorToken.amber : (isCritical ? Theme.ColorToken.red : Theme.ColorToken.amber),
+                iconBackground: isCaptive ? Theme.ColorToken.amberWash : (isCritical ? Theme.ColorToken.redWash : Theme.ColorToken.amberWash),
+                headline: isCaptive ? (coordinator.wifiDisplayName.map { "Sign in to \($0)" } ?? "Sign in to Wi-Fi network") : alert.title,
+                subtitle: alertSubtitle,
+                statusPillText: isCaptive ? "Sign-in required" : (isCritical ? "Critical alert" : "Active alert"),
+                statusPillTint: isCaptive ? Theme.ColorToken.amber : (isCritical ? Theme.ColorToken.red : Theme.ColorToken.amber),
+                statusPillBackground: isCaptive ? Theme.ColorToken.amberWash : (isCritical ? Theme.ColorToken.redWash : Theme.ColorToken.amberWash),
+                detectedTime: "Detected \(RelativeTime.string(from: alert.raisedAt))",
+                actionTitle: isCaptive ? "Open Sign-In Page" : (isRouter && routerAdminURL != nil ? "Open Router Admin Page" : nil),
+                onAction: isCaptive ? {
+                    coordinator.openPortalPage()
                 } : (isRouter && routerAdminURL != nil ? {
                     if let url = routerAdminURL {
                         NSWorkspace.shared.open(url)
@@ -446,7 +479,7 @@ struct HomeView: View {
                 iconTint: Theme.ColorToken.blue,
                 iconBackground: Theme.ColorToken.blueWash,
                 headline: "Running diagnostic check…",
-                subtitle: "Pinging route and checking services…"
+                subtitle: coordinator.activeScanProgressSubtitle ?? "Pinging route and checking services…"
             )
         case .arrived:
             DashboardStatusHeroView(
@@ -454,7 +487,7 @@ struct HomeView: View {
                 iconTint: Theme.ColorToken.blue,
                 iconBackground: Theme.ColorToken.blueWash,
                 headline: coordinator.wifiDisplayName.map { "Checking new network: \($0)" } ?? "Checking new network",
-                subtitle: "Pinging route and checking services…"
+                subtitle: coordinator.activeScanProgressSubtitle ?? "Pinging route and checking services…"
             )
         case .notReporting:
             // The monitor's process is up and its last line is old (a hung
@@ -530,7 +563,7 @@ struct HomeView: View {
                     downMbps: speedValues.down,
                     upMbps: speedValues.up,
                     testedMeta: lastSpeedMetaText,
-                    isScanning: coordinator.isScanning,
+                    isScanning: coordinator.isScanning && !coordinator.isBackgroundInvestigating,
                     isSpeedTesting: coordinator.isSpeedTesting,
                     speedProgress: coordinator.progress.speed,
                     onRunSpeedTest: { coordinator.runSpeedTest(reason: "speed test requested") },
@@ -539,20 +572,21 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity)
 
                 DashboardReliabilityCard(
-                    observationSummary: reliabilityObservationSummary,
-                    outageCount: currentRunResult?.snapshot.availability?.outages.map { "\($0) outages" } ?? "No history yet",
-                    totalDowntime: currentRunResult?.snapshot.availability?.downtimeS.map { formatSeconds($0) } ?? "—",
-                    longestOutage: currentRunResult?.snapshot.availability?.longestOutageS.map { formatSeconds($0) } ?? "—"
+                    observationSummary: coordinator.liveAvailability.observationSummary,
+                    outageCount: coordinator.liveAvailability.outageCountText,
+                    totalDowntime: coordinator.liveAvailability.totalDowntimeText,
+                    longestOutage: coordinator.liveAvailability.longestOutageText
                 )
                 .frame(maxWidth: .infinity)
             }
+            .fixedSize(horizontal: false, vertical: true)
 
             VStack(spacing: 16) {
                 DashboardSpeedCard(
                     downMbps: speedValues.down,
                     upMbps: speedValues.up,
                     testedMeta: lastSpeedMetaText,
-                    isScanning: coordinator.isScanning,
+                    isScanning: coordinator.isScanning && !coordinator.isBackgroundInvestigating,
                     isSpeedTesting: coordinator.isSpeedTesting,
                     speedProgress: coordinator.progress.speed,
                     onRunSpeedTest: { coordinator.runSpeedTest(reason: "speed test requested") },
@@ -560,43 +594,13 @@ struct HomeView: View {
                 )
 
                 DashboardReliabilityCard(
-                    observationSummary: reliabilityObservationSummary,
-                    outageCount: currentRunResult?.snapshot.availability?.outages.map { "\($0) outages" } ?? "No history yet",
-                    totalDowntime: currentRunResult?.snapshot.availability?.downtimeS.map { formatSeconds($0) } ?? "—",
-                    longestOutage: currentRunResult?.snapshot.availability?.longestOutageS.map { formatSeconds($0) } ?? "—"
+                    observationSummary: coordinator.liveAvailability.observationSummary,
+                    outageCount: coordinator.liveAvailability.outageCountText,
+                    totalDowntime: coordinator.liveAvailability.totalDowntimeText,
+                    longestOutage: coordinator.liveAvailability.longestOutageText
                 )
             }
         }
-    }
-
-    private var reliabilityObservationSummary: String {
-        guard let avail = currentRunResult?.snapshot.availability else {
-            return "Monitoring started recently · No prior data in last 24h"
-        }
-        let unobserved = avail.unobservedPct ?? 100
-        if unobserved >= 99 {
-            return "Monitoring started recently · No history recorded in last 24h"
-        } else if unobserved > 0 {
-            let observedPct = max(1, 100 - unobserved)
-            let observedHours = Double(24 * observedPct) / 100.0
-            if observedHours >= 1.0 {
-                return String(format: "Last 24h · Monitored for ~%.0fh (%d%% offline or asleep)", observedHours, unobserved)
-            } else {
-                let observedMins = max(1, Int(round(observedHours * 60)))
-                return "Last 24h · Monitored for ~\(observedMins)m (\(unobserved)% offline or asleep)"
-            }
-        } else {
-            return "Last 24 hours · Continuously monitored"
-        }
-    }
-
-    private func formatSeconds(_ s: Int) -> String {
-        let mins = s / 60
-        let secs = s % 60
-        if mins > 0 {
-            return "\(mins)m \(secs)s"
-        }
-        return "\(secs)s"
     }
 
     // MARK: - Suitability Strip Section
@@ -609,32 +613,14 @@ struct HomeView: View {
     }
 
     private var suitabilityItems: [SuitabilityEngine.Item] {
-        let snap = currentRunResult?.snapshot
-        let fired = coordinator.liveSample?.status.rules
-            ?? snap?.diagnosis.compactMap(\.rule)
-            ?? []
-        let inputs = SuitabilityEngine.Inputs(
-            monitorSample: coordinator.liveSample,
-            speedTest: coordinator.currentSuitabilitySpeed,
-            savedSuitability: snap?.suitability,
-            catalog: coordinator.rulesCatalog.catalog,
-            firedRules: fired,
-            isLinkUp: coordinator.liveSample?.link.up ?? true,
-            isDoubleNat: snap?.wan.doubleNat.detected ?? false,
-            mtu: snap?.mtu.effective ?? snap?.mtu.pathSize,
-            vpnActive: vpnActive,
-            vpnName: vpnProviderName,
-            currentJitter: coordinator.currentJitter,
-            effectiveLoss: coordinator.effectiveLoss,
-            lossFiltering: coordinator.lossFiltering
-        )
-        return SuitabilityEngine.evaluateAll(inputs)
+        coordinator.currentSuitabilityItems
     }
 
     // MARK: - Findings Computation
 
     private var findingsEmptyState: DashboardFindingsPanel.EmptyState {
-        if !coordinator.isScanning, let live = coordinator.liveSample,
+        if (!coordinator.isScanning || coordinator.isBackgroundInvestigating),
+           let live = coordinator.liveSample,
            live.status.measurement == "measured",
            live.gateway.rttAvgMs != nil,
            live.internet.rttAvgMs != nil || live.tcp.anyOk == true {
@@ -700,61 +686,99 @@ struct HomeView: View {
         let isRoamBlip = coordinator.hasRecentRoam && gwLoss < 10.0
         let inetRtt = coordinator.liveSample?.internet.rttAvgMs ?? snap?.internetLatency.rttAvgMs
         let measuredJitter = coordinator.currentJitter ?? snap?.internetLatency.rttJitterMs
-        let inetJitter = measuredJitter ?? 0
         let measuredInetLoss = coordinator.liveSample?.internet.lossPct ?? snap?.internetLatency.lossPct
         let loss1 = measuredInetLoss ?? 0
-        let loss2 = snap?.internetLatency.lossPctAlt ?? loss1
+        // Do not mix a live primary loss reading with a historical full-scan alternate reading.
+        let measuredInetLossAlt: Double? = coordinator.liveSample != nil
+            ? coordinator.liveSample?.internet.lossPctAlt
+            : snap?.internetLatency.lossPctAlt
         let rssi = resolvedRSSI
+        let txRate: Int? = coordinator.liveSample?.wifi?.txRate ?? snap?.wifi?.txRate.flatMap { Int($0) }
         let snr = snap?.wifi?.snr
         let noise = snap?.wifi?.noise
         let channel = coordinator.liveSample?.wifi?.channel
             ?? snap?.wifi?.channel
             ?? snap?.wifiScan?.currentChannel
 
+        let isFilteredGateway = coordinator.lossFiltering.gatewayLeg || lossFiltering.gatewayLeg
+        let isFilteredInternet = coordinator.lossFiltering.internetLeg || lossFiltering.internetLeg
+
+        // The cutoffs in this table are the CLI's (lib/thresholds.sh, mirrored in
+        // `SuitabilityEngine.Cutoff` and `HopAttributionResolver.weakWifiSignalDBm`):
+        // a row never turns amber or red over a number the CLI does not call a
+        // finding. Where the CLI has no verdict at all (latency, noise, absolute
+        // speed) the row shows the value with a neutral badge.
         // 1. Jitter (Matching user mockup)
-        let jitterBadge: DashboardCheckTable.GradeBadge = {
-            if inetJitter >= 20 {
-                return .init(label: "Unstable", tone: .critical)
-            } else if inetJitter >= 10 {
-                return .init(label: "Degraded", tone: .warn)
-            } else {
-                return .init(label: "Good", tone: .good)
+        let (jitterMeasured, jitterBadge, jitterIsWarning, jitterIsGood): (String, DashboardCheckTable.GradeBadge, Bool, Bool) = {
+            guard let j = measuredJitter else {
+                return ("Measuring…", .init(label: "Measuring", tone: .neutral), false, false)
             }
+            let overCutoff = j >= SuitabilityEngine.Cutoff.jitterWarnMs
+            let b: DashboardCheckTable.GradeBadge = overCutoff
+                ? .init(label: "Degraded", tone: .warn)
+                : .init(label: "Good", tone: .good)
+            return ("\(Int(round(j))) ms", b, overCutoff, !overCutoff)
         }()
+        let jitterUsual = mem?.typicalGatewayJitterMs.map { String(format: "%.1f ms", $0) } ?? "—"
         rows.append(.init(
             id: "jitter",
             icon: "waveform.path",
             label: "Jitter",
-            measured: "\(Int(round(inetJitter))) ms",
+            measured: jitterMeasured,
             subvalue: nil,
-            usual: "—",
+            usual: jitterUsual,
             badge: jitterBadge,
-            isWarning: inetJitter >= 10,
-            isGood: inetJitter < 10
+            isWarning: jitterIsWarning,
+            isGood: jitterIsGood
         ))
 
         // 2. Packet loss to router (Matching user mockup)
+        let gatewayRuleFiring = ["G1", "G2", "G3"].contains { firedRules.contains($0) }
+        let isGwRateLimited = !isFilteredGateway && !isRoamBlip && !gatewayRuleFiring
+            && EffectiveLoss.isIsolatedGatewayRateLimit(
+                gatewayLoss: measuredGwLoss,
+                internetLoss: measuredInetLoss,
+                gatewayFiltered: isFilteredGateway
+            )
+        let gwRecovering = !isFilteredGateway && !isRoamBlip && !isGwRateLimited
+            && EffectiveLoss.isRecovering(
+                windowLoss: measuredGwLoss,
+                lastProbeLoss: coordinator.liveSample?.gateway.lastProbeLossPct
+            )
         let gwLossBadge: DashboardCheckTable.GradeBadge = {
-            if isRoamBlip {
+            if isFilteredGateway {
+                return .init(label: "Declined by router", tone: .neutral)
+            } else if isRoamBlip {
                 return .init(label: "Roamed", tone: .good)
-            } else if gwLoss >= 10.0 {
+            } else if isGwRateLimited {
+                return .init(label: "Good", tone: .good)
+            } else if gwLoss >= SuitabilityEngine.Cutoff.lossCritPct {
                 return .init(label: "Unstable", tone: .critical)
-            } else if gwLoss >= 3.0 {
+            } else if gwLoss >= SuitabilityEngine.Cutoff.lossWarnPct {
                 return .init(label: "Degraded", tone: .warn)
             } else {
                 return .init(label: "Good", tone: .good)
             }
         }()
+        let gwLossSubvalue: String? = {
+            if isGwRateLimited && gwLoss >= 1.0 {
+                return "\(LossFormatter.formatPct(gwLoss)) ping rate-limited (internet clean)"
+            }
+            if gwRecovering {
+                return "0% last probe · clearing"
+            }
+            return nil
+        }()
         rows.append(.init(
             id: "gw-loss",
-            icon: (!isRoamBlip && gwLoss >= 3.0) ? "exclamationmark.triangle.fill" : "network",
+            icon: isFilteredGateway ? "slash.circle" : ((!isRoamBlip && !isGwRateLimited && gwLoss >= SuitabilityEngine.Cutoff.lossWarnPct) ? "exclamationmark.triangle.fill" : "network"),
             label: "Packet loss to router",
-            measured: LossFormatter.formatPct(gwLoss),
-            subvalue: nil,
+            measured: isFilteredGateway ? "Blocked" : (isGwRateLimited ? "0%" : LossFormatter.formatPct(gwLoss)),
+            subvalue: gwLossSubvalue,
             usual: "0%",
             badge: gwLossBadge,
-            isWarning: !isRoamBlip && gwLoss >= 3.0,
-            isGood: (isRoamBlip || gwLoss < 1.0)
+            isWarning: !isFilteredGateway && !isRoamBlip && !isGwRateLimited && gwLoss >= SuitabilityEngine.Cutoff.lossWarnPct,
+            isGood: isFilteredGateway || isRoamBlip || isGwRateLimited || gwLoss < 1.0
         ))
 
         // 3. Wi-Fi channel (Matching user mockup)
@@ -763,32 +787,47 @@ struct HomeView: View {
         }
 
         // 4. Signal (Matching user mockup)
+        let netID = coordinator.confirmedNetworkID ?? snap?.network.id
+        let rssiUsual = netID.flatMap { coordinator.history.median(metric: "wifi_rssi_dbm", networkID: $0) }
+            .map { "\(Int(round($0))) dBm" } ?? "—"
+        let snrUsual = netID.flatMap { coordinator.history.median(metric: "wifi_snr_db", networkID: $0) }
+            .map { "\(Int(round($0))) dB" } ?? "—"
+
         if isConnectedToWiFi {
+            // One verdict drives the badge, the icon and the colour. "Weak" is
+            // exactly where the CLI's W1 fires (below -75 dBm) and it is a
+            // warning there, so it is never red; the band above it ("Fair") is
+            // not a finding and is neither amber nor green.
+            let hasW4 = firedRules.contains("W4")
+            let weakCutoff = HopAttributionResolver.weakWifiSignalDBm
             let signalBadge: DashboardCheckTable.GradeBadge = {
+                if hasW4 { return .init(label: "Slow TX rate", tone: .warn) }
                 guard let r = rssi else { return .init(label: "Good", tone: .good) }
                 if r >= -55 { return .init(label: "Excellent", tone: .good) }
-                if r >= -65 { return .init(label: "Good", tone: .good) }
-                if r >= -75 { return .init(label: "Degraded", tone: .warn) }
-                return .init(label: "Weak", tone: .critical)
+                if r >= -68 { return .init(label: "Good", tone: .good) }
+                if r >= weakCutoff { return .init(label: "Fair", tone: .neutral) }
+                return .init(label: "Weak", tone: .warn)
             }()
             rows.append(.init(
                 id: "wifi-signal",
                 icon: "wifi",
                 label: "Signal",
                 measured: rssi.map { "\($0) dBm" } ?? "Connected",
-                subvalue: nil,
-                usual: "−62 dBm",
+                subvalue: txRate.map { "\($0) Mbps TX" },
+                usual: rssiUsual,
                 badge: signalBadge,
-                isWarning: rssi != nil && rssi! < -70,
-                isGood: rssi != nil && rssi! >= -65
+                isWarning: hasW4 || (rssi != nil && rssi! < weakCutoff),
+                isGood: !hasW4 && rssi != nil && rssi! >= -68
             ))
         }
 
         // 5. Noise (Matching user mockup)
         if isConnectedToWiFi, let n = noise {
+            // The CLI judges interference through SNR (W2), not noise alone, so
+            // an elevated noise floor is shown but never raised as a warning.
             let noiseBadge = DashboardCheckTable.GradeBadge(
                 label: n <= -85 ? "Good" : "Elevated",
-                tone: n <= -85 ? .good : .warn
+                tone: n <= -85 ? .good : .neutral
             )
             rows.append(.init(
                 id: "wifi-noise",
@@ -796,89 +835,109 @@ struct HomeView: View {
                 label: "Noise",
                 measured: "\(n) dBm",
                 subvalue: nil,
-                usual: "−86 dBm",
+                usual: "—",
                 badge: noiseBadge,
-                isWarning: n > -85,
+                isWarning: false,
                 isGood: n <= -85
             ))
         }
 
         // 6. SNR (Matching user mockup)
         if isConnectedToWiFi, let s = snr {
-            let snrBadge: DashboardCheckTable.GradeBadge = {
-                if s >= 25 { return .init(label: "Good", tone: .good) }
-                if s >= 15 { return .init(label: "Low", tone: .warn) }
-                return .init(label: "Poor", tone: .critical)
-            }()
+            // W2 fires strictly below the CLI's SNR cutoff and is a warning.
+            let snrIsLow = s < SuitabilityEngine.Cutoff.snrLowDb
+            let snrBadge: DashboardCheckTable.GradeBadge = snrIsLow
+                ? .init(label: "Low", tone: .warn)
+                : .init(label: "Good", tone: .good)
             rows.append(.init(
                 id: "wifi-snr",
                 icon: "chart.bar.fill",
                 label: "SNR",
                 measured: "\(s) dB",
                 subvalue: nil,
-                usual: "25 dB",
+                usual: snrUsual,
                 badge: snrBadge,
-                isWarning: s < 20,
-                isGood: s >= 20
+                isWarning: snrIsLow,
+                isGood: !snrIsLow
             ))
         }
 
         // 7. Router Ping
         let gwUsual = mem?.typicalGatewayLatencyMs.map { String(format: "%.1f ms", $0) } ?? "—"
         let gwPingBadge: DashboardCheckTable.GradeBadge = {
-            guard let r = gwRtt else { return .init(label: "Good", tone: .good) }
-            if r > 50 { return .init(label: "Slow", tone: .warn) }
-            return .init(label: "Good", tone: .good)
+            if isFilteredGateway {
+                return .init(label: "Blocked", tone: .neutral)
+            }
+            guard gwRtt != nil else { return .init(label: "—", tone: .neutral) }
+            // The CLI has no latency-only rule: the value is shown, not graded.
+            return .init(label: "Measured", tone: .neutral)
         }()
         rows.append(.init(
             id: "router",
-            icon: "network",
+            icon: isFilteredGateway ? "slash.circle" : "network",
             label: "Router latency",
-            measured: gwRtt != nil ? "\(Int(round(gwRtt!))) ms" : "—",
+            measured: isFilteredGateway ? "Blocked" : (gwRtt != nil ? "\(Int(round(gwRtt!))) ms" : "—"),
             subvalue: nil,
             usual: gwUsual,
             badge: gwPingBadge,
-            isWarning: gwRtt != nil && gwRtt! > 50,
-            isGood: gwRtt != nil && gwRtt! <= 50
+            isWarning: false,
+            isGood: !isFilteredGateway && gwRtt != nil
         ))
 
         // 8. Internet Ping
         let inetUsual = mem?.typicalInternetLatencyMs.map { String(format: "%.1f ms", $0) } ?? "—"
         let inetPingBadge: DashboardCheckTable.GradeBadge = {
-            guard let r = inetRtt else { return .init(label: "Good", tone: .good) }
-            if r > 120 { return .init(label: "Elevated", tone: .warn) }
-            return .init(label: "Good", tone: .good)
+            if isFilteredInternet {
+                return .init(label: "TCP ok", tone: .good)
+            }
+            guard inetRtt != nil else { return .init(label: "—", tone: .neutral) }
+            // The CLI has no latency-only rule: the value is shown, not graded.
+            return .init(label: "Measured", tone: .neutral)
         }()
         rows.append(.init(
             id: "internet",
-            icon: inetRtt != nil && inetRtt! > 120 ? "exclamationmark.triangle.fill" : "globe",
+            icon: "globe",
             label: "Internet latency",
-            measured: inetRtt != nil ? "\(Int(round(inetRtt!))) ms" : "—",
+            measured: isFilteredInternet ? "TCP ok" : (inetRtt != nil ? "\(Int(round(inetRtt!))) ms" : "—"),
             subvalue: nil,
             usual: inetUsual,
             badge: inetPingBadge,
-            isWarning: inetRtt != nil && inetRtt! > 120,
-            isGood: inetRtt != nil && inetRtt! <= 120
+            isWarning: false,
+            isGood: isFilteredInternet || inetRtt != nil
         ))
 
         // 9. Internet packet loss
-        let lossText = "\(LossFormatter.formatPct(loss1)) / \(LossFormatter.formatPct(loss2))"
+        let lossText: String = {
+            if isFilteredInternet { return "Filtered (TCP ok)" }
+            if let loss2 = measuredInetLossAlt {
+                return "\(LossFormatter.formatPct(loss1)) / \(LossFormatter.formatPct(loss2))"
+            }
+            return LossFormatter.formatPct(loss1)
+        }()
+        let inetRecovering = !isFilteredInternet
+            && EffectiveLoss.isRecovering(
+                windowLoss: measuredInetLoss,
+                lastProbeLoss: coordinator.liveSample?.internet.lastProbeLossPct
+            )
         let lossBadge: DashboardCheckTable.GradeBadge = {
-            if loss1 >= 10.0 { return .init(label: "Unstable", tone: .critical) }
-            if loss1 >= 3.0 { return .init(label: "Degraded", tone: .warn) }
-            if loss1 > 0 { return .init(label: "Minor", tone: .warn) }
+            if isFilteredInternet {
+                return .init(label: "Filtered", tone: .neutral)
+            }
+            if loss1 >= SuitabilityEngine.Cutoff.lossCritPct { return .init(label: "Unstable", tone: .critical) }
+            if loss1 >= SuitabilityEngine.Cutoff.lossWarnPct { return .init(label: "Degraded", tone: .warn) }
+            if loss1 > 0 { return .init(label: "Minor", tone: .neutral) }
             return .init(label: "Good", tone: .good)
         }()
         rows.append(.init(
             id: "loss",
-            icon: loss1 >= 3.0 ? "exclamationmark.triangle.fill" : "checkmark",
+            icon: (!isFilteredInternet && loss1 >= SuitabilityEngine.Cutoff.lossWarnPct) ? "exclamationmark.triangle.fill" : "checkmark",
             label: "Internet packet loss",
             measured: lossText,
-            subvalue: nil,
+            subvalue: inetRecovering ? "0% last probe · clearing" : nil,
             usual: "0%",
             badge: lossBadge,
-            isWarning: loss1 >= 3.0,
-            isGood: loss1 < 1.0
+            isWarning: !isFilteredInternet && loss1 >= SuitabilityEngine.Cutoff.lossWarnPct,
+            isGood: isFilteredInternet || loss1 < 1.0
         ))
 
         // 10. DNS
@@ -888,21 +947,26 @@ struct HomeView: View {
         rows.append(DashboardCheckEvidence.bufferbloat(snapshot: snap))
 
         // 12. Packet size (MTU)
-        let mtu = snap?.mtu.effective ?? snap?.mtu.pathSize ?? 0
+        // M1 fires strictly below the CLI's standard MTU. An MTU that was not
+        // measured (a quick check) is "not measured", never "reduced".
+        let mtuValue = snap?.mtu.effective ?? snap?.mtu.pathSize
+        let mtuMeasured = (mtuValue ?? 0) > 0
+        let mtu = mtuValue ?? 0
+        let mtuReduced = mtuMeasured && mtu < SuitabilityEngine.Cutoff.mtuStandard
         let mtuBadge = DashboardCheckTable.GradeBadge(
-            label: mtu >= 1400 ? "Standard" : "Reduced",
-            tone: mtu >= 1400 ? .good : .warn
+            label: !mtuMeasured ? "Not measured" : (mtuReduced ? "Reduced" : "Standard"),
+            tone: !mtuMeasured ? .neutral : (mtuReduced ? .warn : .good)
         )
         rows.append(.init(
             id: "mtu",
-            icon: "checkmark",
+            icon: mtuReduced ? "exclamationmark.triangle.fill" : "checkmark",
             label: "Packet size (MTU)",
-            measured: "\(mtu) bytes",
+            measured: mtuMeasured ? "\(mtu) bytes" : "—",
             subvalue: nil,
             usual: "—",
             badge: mtuBadge,
-            isWarning: false,
-            isGood: true
+            isWarning: mtuReduced,
+            isGood: mtuMeasured && !mtuReduced
         ))
 
         // 13. IPv6
@@ -933,13 +997,27 @@ struct HomeView: View {
             if let d = speedDown, let u = speedUp {
                 return String(format: "↓ %.0f · ↑ %.0f Mbps", d, u)
             }
+            if let d = speedDown {
+                return String(format: "↓ %.0f Mbps", d)
+            }
             return "Skipped in this check"
         }()
         let speedBadge: DashboardCheckTable.GradeBadge = {
             guard let d = speedDown else { return .init(label: "Skipped", tone: .neutral) }
             if d >= 100 { return .init(label: "Fast", tone: .good) }
             if d >= 25 { return .init(label: "Good", tone: .good) }
-            return .init(label: "Slow", tone: .warn)
+            // The CLI judges speed against this network's own history (BL-1),
+            // not an absolute floor, so a slow figure is labelled, not warned.
+            return .init(label: "Slow", tone: .neutral)
+        }()
+        let speedUsual: String = {
+            if let d = mem?.typicalDownMbps, let u = mem?.typicalUpMbps {
+                return String(format: "↓ %.0f · ↑ %.0f Mbps", d, u)
+            }
+            if let d = mem?.typicalDownMbps {
+                return String(format: "↓ %.0f Mbps", d)
+            }
+            return "—"
         }()
         rows.append(.init(
             id: "speed",
@@ -947,7 +1025,7 @@ struct HomeView: View {
             label: "Throughput / Speed",
             measured: speedText,
             subvalue: nil,
-            usual: "—",
+            usual: speedUsual,
             badge: speedBadge,
             isWarning: false,
             isGood: speedDown != nil
@@ -955,14 +1033,14 @@ struct HomeView: View {
 
         let evidence: [String: Bool] = [
             "jitter": measuredJitter != nil,
-            "gw-loss": measuredGwLoss != nil && !coordinator.lossFiltering.gatewayLeg,
+            "gw-loss": isFilteredGateway || measuredGwLoss != nil,
             "wifi-signal": rssi != nil,
-            "router": gwRtt != nil,
-            "internet": inetRtt != nil,
-            "loss": measuredInetLoss != nil && !coordinator.lossFiltering.internetLeg,
+            "router": isFilteredGateway || gwRtt != nil,
+            "internet": isFilteredInternet || inetRtt != nil,
+            "loss": isFilteredInternet || measuredInetLoss != nil,
             "mtu": snap?.mtu.effective != nil || snap?.mtu.pathSize != nil,
-            "ipv6": snap != nil,
-            "speed": speedDown != nil
+            "ipv6": snap?.measuredIPv6 != nil,
+            "speed": snap != nil || speedDown != nil
         ]
         return rows.map {
             DashboardCheckEvidence.requiringMeasurement($0, hasMeasurement: evidence[$0.id] ?? true,
@@ -1034,21 +1112,26 @@ struct HomeView: View {
         if coordinator.liveSample == nil && resolvedRSSI == nil { return "—" }
         if !isConnectedToWiFi { return "Ethernet" }
         guard let rssi = resolvedRSSI else { return "—" }
-        let base = SignalScale.cellContent(rssi: rssi, scale: coordinator.signalScale.scale).value
-        if isWifiLaggy {
-            return (base.lowercased() == "good" || base.lowercased() == "excellent")
-                ? "Good (laggy)"
-                : "\(base) (laggy)"
-        }
-        return base
+        return SignalScale.cellContent(rssi: rssi, scale: coordinator.signalScale.scale).value
+    }
+
+    private var isMonitoringPaused: Bool {
+        !appSettings.monitoringEnabled || coordinator.monitor.isPaused(besides: HopwatchCoordinator.scanPauseReason)
+    }
+
+    private var vpnUnknownText: String {
+        if isMonitoringPaused { return "Monitoring paused" }
+        if coordinator.latestSampleIsStale { return "Not reporting" }
+        return "VPN checking…"
     }
 
     private var wifiSignalDetail: String {
-        if linkDown { return "" }
+        if linkDown || isMonitoringPaused || coordinator.latestSampleIsStale { return "" }
         if coordinator.liveSample == nil && resolvedRSSI == nil { return "No reading" }
         if !isConnectedToWiFi { return "Wired connection" }
         guard let rssi = resolvedRSSI else { return "No reading" }
-        return "\(rssi) dBm"
+        let raw = "\(rssi) dBm"
+        return wifiSignalText == raw ? "" : raw
     }
 
     private var wifiSignalTint: Color {
@@ -1056,13 +1139,7 @@ struct HomeView: View {
         if coordinator.liveSample == nil && resolvedRSSI == nil { return Theme.ColorToken.muted }
         if !isConnectedToWiFi { return Theme.ColorToken.green }
         guard let rssi = resolvedRSSI else { return Theme.ColorToken.muted }
-        if isWifiLaggy {
-            return Theme.ColorToken.amber
-        }
         let content = SignalScale.cellContent(rssi: rssi, scale: coordinator.signalScale.scale)
-        if let ruleTint = wifiRuleTint {
-            return ruleTint == .red ? Theme.ColorToken.red : Theme.ColorToken.amber
-        }
         return content.tint
     }
 
@@ -1075,6 +1152,7 @@ struct HomeView: View {
 
     private var routerPingText: String {
         if linkDown { return NoLinkCopy.unknownValue }
+        if lossFiltering.filters(.gateway) { return "—" }
         // A live reading or nothing: the scan's figure is from some other
         // moment and, beside a "Live" card, reads as now.
         guard let sample = coordinator.liveSample else { return "—" }
@@ -1101,7 +1179,9 @@ struct HomeView: View {
 
     private var routerPingTint: Color {
         if linkDown { return Theme.ColorToken.muted }
-        if routerPingText == "—" { return Theme.ColorToken.muted }
+        if routerPingText == "—" || routerPingText == "no reply" || lossFiltering.filters(.gateway) {
+            return Theme.ColorToken.muted
+        }
         if routerWarn {
             return isStageCritical ? Theme.ColorToken.red : Theme.ColorToken.amber
         }
@@ -1109,12 +1189,15 @@ struct HomeView: View {
     }
 
     private var firedRules: Set<String> {
-        Set(coordinator.liveSample?.status.rules ?? coordinator.freshNetworkRunSnapshot?.diagnosis.compactMap(\.rule) ?? [])
+        coordinator.activeFiredRules
     }
 
     private var firedCategories: Set<String> {
         guard let catalog = coordinator.rulesCatalog.catalog else { return [] }
-        return Set(firedRules.compactMap { catalog[$0]?.category })
+        return Set(firedRules.compactMap { ruleID in
+            guard let entry = catalog[ruleID], entry.severity != "info" else { return nil }
+            return entry.category
+        })
     }
 
     private var routeWarningResult: RouteWarningResolver.Result {
@@ -1152,7 +1235,9 @@ struct HomeView: View {
             inetPing: inetPing,
             inetJitter: inetJitter,
             hasRecentRoam: coordinator.hasRecentRoam,
-            wifiRuleTint: wifiRuleTint
+            wifiRuleTint: wifiRuleTint,
+            gatewayPingFiltered: lossFiltering.filters(.gateway),
+            internetPingFiltered: lossFiltering.filters(.internet)
         )
     }
 
@@ -1185,7 +1270,12 @@ struct HomeView: View {
         }
         let inetLoss = coordinator.liveSample?.internet.lossPct
             ?? coordinator.freshNetworkRunSnapshot?.internetLatency.lossPct
-        if let inetLoss, inetLoss <= 1.0 && loss < 20.0 {
+        // A confirmed gateway finding (G1-G3) is the verdict, and the measured
+        // loss is what it is about: never rewritten to "0%" under it. Without
+        // one, an isolated router drop over a clean internet leg is ICMP rate
+        // limiting, and the monitor has not called it a fault.
+        let gatewayRuleFiring = ["G1", "G2", "G3"].contains { coordinator.activeFiredRules.contains($0) }
+        if !gatewayRuleFiring, let inetLoss, inetLoss <= 1.0 && loss < 20.0 {
             // Downstream internet is clean; isolated router drop is ICMP rate limiting
             return "0%"
         }
@@ -1217,6 +1307,9 @@ struct HomeView: View {
     private var internetPingTint: Color {
         if linkDown { return Theme.ColorToken.muted }
         if internetPingText == "—" { return Theme.ColorToken.muted }
+        if internetPingText == "no reply" {
+            return internetWarn ? (isStageCritical ? Theme.ColorToken.red : Theme.ColorToken.amber) : Theme.ColorToken.muted
+        }
         if internetWarn {
             return isStageCritical ? Theme.ColorToken.red : Theme.ColorToken.amber
         }
@@ -1231,7 +1324,9 @@ struct HomeView: View {
 
     private var routerDetailText: String {
         if linkDown { return NoLinkCopy.nodeDetail }
+        if isMonitoringPaused { return "Paused" }
         if coordinator.latestSampleIsStale { return StaleSampleCopy.unknownValue }
+        guard coordinator.liveSample != nil || coordinator.freshNetworkRunSnapshot != nil else { return "Checking…" }
         if lossFiltering.filters(.gateway) {
             return "Ping blocked"
         }
@@ -1243,12 +1338,14 @@ struct HomeView: View {
         }
         let inetLoss = coordinator.liveSample?.internet.lossPct
             ?? coordinator.freshNetworkRunSnapshot?.internetLatency.lossPct
-            ?? 0
-        if inetLoss <= 1.0 && loss < 20.0 {
+        if EffectiveLoss.isIsolatedGatewayRateLimit(gatewayLoss: loss, internetLoss: inetLoss, gatewayFiltered: lossFiltering.filters(.gateway)) {
             return routerGatewayIP ?? "default gateway"
         }
         if loss > 0 {
-            return LossFormatter.formatPacketLoss(loss)
+            return EffectiveLoss.formatWindowDetail(
+                windowLoss: loss,
+                lastProbeLoss: coordinator.liveSample?.gateway.lastProbeLossPct
+            )
         }
         if routerWarn {
             let gwJitter = coordinator.liveSample?.gateway.rttJitterMs
@@ -1268,6 +1365,7 @@ struct HomeView: View {
 
     private var internetDetailText: String {
         if linkDown { return NoLinkCopy.nodeDetail }
+        if isMonitoringPaused { return "Paused" }
         if coordinator.latestSampleIsStale { return StaleSampleCopy.unknownValue }
         guard coordinator.liveSample?.internet.lossPct != nil
                 || coordinator.freshNetworkRunSnapshot?.internetLatency.lossPct != nil else {
@@ -1289,11 +1387,17 @@ struct HomeView: View {
         if lossFiltering.filters(.internet) {
             return "Ping blocked"
         }
-        if loss > 0 && jitter >= 30.0 {
+        if loss > 0 && jitter >= 30.0 && !isGatewayJitterDominant {
+            if EffectiveLoss.isRecovering(windowLoss: loss, lastProbeLoss: coordinator.liveSample?.internet.lastProbeLossPct) {
+                return "0% now · \(LossFormatter.formatPct(loss)) avg · \(Int(round(jitter)))ms jit"
+            }
             return "\(LossFormatter.formatLoss(loss)) · \(Int(round(jitter)))ms jit"
         }
         if loss > 0 {
-            return LossFormatter.formatPacketLoss(loss)
+            return EffectiveLoss.formatWindowDetail(
+                windowLoss: loss,
+                lastProbeLoss: coordinator.liveSample?.internet.lastProbeLossPct
+            )
         }
         if jitter >= 30.0 && !isGatewayJitterDominant {
             return String(format: "%.0f ms jitter", jitter)
@@ -1424,7 +1528,13 @@ struct HomeView: View {
 
     private var dnsServerText: String {
         if linkDown { return NoLinkCopy.unknownValue }
-        return coordinator.liveSample?.dns.resolver ?? currentRunResult?.snapshot.dns.first?.resolver ?? "—"
+        guard let resolver = coordinator.liveSample?.dns.resolver ?? currentRunResult?.snapshot.dns.first?.resolver else {
+            return "—"
+        }
+        if let ms = coordinator.liveSample?.dns.elapsedMs {
+            return "\(resolver) (\(Int(ms.rounded())) ms)"
+        }
+        return resolver
     }
 
     private var vpnDetailText: String {
@@ -1473,8 +1583,13 @@ struct HomeView: View {
 
     private var dhcpRemainingText: String {
         if let secs = currentRunResult?.snapshot.dhcp.timeRemainingS {
+            if secs <= 0 { return "Lease expired" }
             let hours = secs / 3600
-            return "\(hours) hours remaining"
+            if hours < 1 {
+                let mins = max(1, secs / 60)
+                return mins == 1 ? "1 minute remaining" : "\(mins) minutes remaining"
+            }
+            return hours == 1 ? "1 hour remaining" : "\(hours) hours remaining"
         }
         return "Not measured"
     }
@@ -1513,10 +1628,10 @@ struct HomeView: View {
                     .foregroundStyle(.orange)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Wi-Fi network name & radio diagnostics are restricted")
+                    Text("Location Services required for Wi-Fi diagnostics")
                         .font(.callout)
                         .fontWeight(.medium)
-                    Text("macOS requires Location Services to display your network name and diagnose local radio strength.")
+                    Text("macOS needs Location Services enabled to display your Wi-Fi network name and diagnose local radio strength.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1575,6 +1690,8 @@ struct HomeView: View {
         coordinator.liveSample?.publicInfo.captivePortal == true
             || (coordinator.liveSample?.status.rules.contains("CP-1") ?? false)
             || coordinator.alerts.active["captive-portal"] != nil
+            || (coordinator.currentNetworkRequiresPortal && (coordinator.liveSample?.link.up == false || coordinator.monitor.latest?.link.up == false))
+            || coordinator.isSystemCaptiveActive()
     }
 
     private func isCaptivePortalAlert(_ alert: StageResolver.AlertSnapshot) -> Bool {
@@ -1582,21 +1699,17 @@ struct HomeView: View {
             || alert.rules.contains("CP-1")
             || alert.title.localizedCaseInsensitiveContains("sign in")
             || alert.title.localizedCaseInsensitiveContains("captive")
+            || (coordinator.liveSample?.publicInfo.captivePortal == true)
     }
 
     private func isRouterAlert(_ alert: StageResolver.AlertSnapshot) -> Bool {
-        for ruleID in alert.rules {
-            let rule = coordinator.rulesCatalog.catalog?[ruleID]
-            if rule?.fixTarget == "your_router" || rule?.category == "router" || ruleID.hasPrefix("G") || ruleID.hasPrefix("B") {
-                return true
-            }
+        alert.rules.contains {
+            HopAttributionResolver.isRouterRule($0, catalog: coordinator.rulesCatalog.catalog)
         }
-        return false
     }
 
     private var isNetworkOwned: Bool {
-        coordinator.history.isOwned(networkID: coordinator.liveSample?.network.id)
-            || (coordinator.liveSample?.network.isMine ?? false)
+        coordinator.isCurrentNetworkOwned
     }
 
     private var routerAdminURL: URL? {
@@ -1631,11 +1744,39 @@ struct HomeView: View {
 
     private func copySupportSummary() {
         let text: String
+        let snapshotCandidate = coordinator.currentNetworkRun?.snapshot
+            ?? coordinator.latestRun?.snapshot
+            ?? coordinator.hydratedReport?.run
+        let sampleCandidate = coordinator.liveSample ?? coordinator.monitor.latest
+        let owned = coordinator.isCurrentNetworkOwned
         if let run = coordinator.currentNetworkRun {
-            let owned = coordinator.history.isOwned(networkID: run.snapshot.network.id)
-                || run.snapshot.network.isMine
             text = SupportSummaryFormatter.format(
                 snapshot: run.snapshot,
+                catalog: coordinator.rulesCatalog.catalog,
+                networkIsOwned: owned
+            )
+        } else if let sample = sampleCandidate {
+            text = SupportSummaryFormatter.format(
+                sample: sample,
+                alert: coordinator.alerts.urgentActiveSorted.first.map {
+                    StageResolver.AlertSnapshot(
+                        title: $0.title, body: $0.body,
+                        raisedAt: $0.raisedAt, rules: $0.rules,
+                        severityRank: $0.rules.map(coordinator.severityRank(forRuleID:)).max() ?? 0,
+                        id: $0.id,
+                        isUrgent: $0.isUrgent
+                    )
+                },
+                catalog: coordinator.rulesCatalog.catalog,
+                networkIsOwned: owned,
+                fallbackNetworkName: coordinator.wifiDisplayName,
+                fallbackRSSI: sample.wifi?.rssi,
+                fallbackChannel: sample.wifi?.channel,
+                fallbackSnapshot: snapshotCandidate
+            )
+        } else if let snapshot = snapshotCandidate {
+            text = SupportSummaryFormatter.format(
+                snapshot: snapshot,
                 catalog: coordinator.rulesCatalog.catalog,
                 networkIsOwned: owned
             )
@@ -1644,13 +1785,18 @@ struct HomeView: View {
                 SupportSummaryFormatter.Parameters(
                     networkName: coordinator.wifiDisplayName ?? "Unknown Network",
                     observedProblem: "Network issue detected",
-                    localVerification: "Laptop link is idle; issue is on the network/router side",
-                    concreteAction: "Please restart floor access point / router"
+                    localVerification: "Local link is idle and healthy; issue is upstream on network/router",
+                    concreteAction: "Please consider restarting the local Wi-Fi router / access point for this area."
                 )
             )
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+        Task { @MainActor in
+            shareFeedback = "Support summary copied"
+            try? await Task.sleep(for: .seconds(2))
+            shareFeedback = nil
+        }
     }
 
     private func copyShareableReport() {
@@ -1658,6 +1804,9 @@ struct HomeView: View {
             guard let text = try? await coordinator.shareCurrentReportText() else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
+            shareFeedback = "Diagnostic report copied"
+            try? await Task.sleep(for: .seconds(2))
+            shareFeedback = nil
         }
     }
 
@@ -1683,31 +1832,14 @@ struct HomeView: View {
     }
 
     private var rawJSONSheet: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Raw JSON Report")
-                    .font(.headline)
-                Spacer()
-                Button("Copy") {
-                    if let raw = currentRunResult?.rawJSON {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(raw, forType: .string)
-                    }
-                }
-                Button("Done") { showRawJSONSheet = false }
-                    .keyboardShortcut(.defaultAction)
-            }
-
-            ScrollView([.horizontal, .vertical]) {
-                Text(currentRunResult?.rawJSON ?? "No raw JSON available")
-                    .font(Theme.Font.rawJSONMonospace)
-                    .textSelection(.enabled)
-                    .padding(8)
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .padding(16)
-        .frame(minWidth: 600, minHeight: 450)
+        RawJSONViewerSheet(
+            rawJSON: currentRunResult?.rawJSON,
+            title: "Diagnostic Report Raw JSON",
+            defaultFileName: DiagnosticReportSharing.defaultFileName(
+                extension: "json",
+                timestamp: currentRunResult?.snapshot.timestamp ?? coordinator.latestRun?.snapshot.timestamp
+            ),
+            isPresented: $showRawJSONSheet
+        )
     }
 }

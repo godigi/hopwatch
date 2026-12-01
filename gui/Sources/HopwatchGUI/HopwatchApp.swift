@@ -23,7 +23,6 @@ struct HopwatchApp: App {
             DropdownView()
                 .environment(coordinator)
                 .environment(coordinator.appSettings)
-                .frame(width: 420)
         } label: {
             MenuBarLabel(coordinator: coordinator, appSettings: coordinator.appSettings)
                 // The only view guaranteed to exist at launch. An
@@ -66,6 +65,27 @@ struct HopwatchApp: App {
         }
         .defaultSize(width: 560, height: 580)
         .windowResizability(.contentSize)
+
+        Window("What’s New in Hopwatch", id: WindowID.whatsNew) {
+            WhatsNewView(onDismiss: {
+                NSApp.windows.first(where: { $0.identifier?.rawValue.contains(WindowID.whatsNew) == true })?.close()
+            })
+            .environment(coordinator)
+            .environment(coordinator.appSettings)
+        }
+        .defaultSize(width: 520, height: 560)
+        .windowResizability(.contentSize)
+
+        Window("Software Update", id: WindowID.softwareUpdate) {
+            SoftwareUpdateView(onDismiss: {
+                NSApp.windows.first(where: { $0.identifier?.rawValue.contains(WindowID.softwareUpdate) == true })?.close()
+                delegate.updateActivationPolicy()
+            })
+            .environment(coordinator)
+            .environment(coordinator.appSettings)
+        }
+        .defaultSize(width: 530, height: 380)
+        .windowResizability(.contentSize)
     }
 }
 
@@ -77,12 +97,38 @@ extension HopwatchApp {
         delegate.didBootstrap = true
 
         delegate.openDashboardHandler = {
+            NSApp.setActivationPolicy(.regular)
             openWindow(id: WindowID.dashboard)
+            for window in NSApp.windows where window.canBecomeMain && !(window.className.contains("NSStatusBarWindow")) {
+                window.makeKeyAndOrderFront(nil)
+            }
             NSApp.activate(ignoringOtherApps: true)
-            delegate.updateActivationPolicy()
+        }
+        delegate.openSoftwareUpdateHandler = {
+            NSApp.setActivationPolicy(.regular)
+            openWindow(id: WindowID.softwareUpdate)
+            for window in NSApp.windows where window.canBecomeMain && !(window.className.contains("NSStatusBarWindow")) {
+                if window.identifier?.rawValue.contains(WindowID.softwareUpdate) == true {
+                    window.makeKeyAndOrderFront(nil)
+                }
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        coordinator.onOpenSoftwareUpdate = { [weak delegate] in
+            delegate?.openSoftwareUpdate()
+        }
+        coordinator.updateChecker.onPresentUpdateModal = { [weak delegate] _ in
+            delegate?.openSoftwareUpdate()
         }
         coordinator.notifications.onNotificationResponse = {
             delegate.openDashboard()
+        }
+        coordinator.notifications.onNotificationAction = { [weak coordinator, weak delegate] id, _ in
+            if id == "netdiag.captive-portal" {
+                coordinator?.openPortalPage()
+            } else if id.hasPrefix("netdiag.update.") {
+                delegate?.openSoftwareUpdate()
+            }
         }
 
         // `--verify` runs the harness and exits from
@@ -94,7 +140,7 @@ extension HopwatchApp {
         // unlike `--verify` this guard is the *only* thing standing between
         // a screenshot run and a spawned monitor child. It builds its own
         // coordinator and hydrates it read-only.
-        if GalleryMode.isRequested { return }
+        if GalleryMode.isRequested || VisualAuditMode.isRequested { return }
         coordinator.start()
 
         var didOpenWindow = false
@@ -122,7 +168,22 @@ extension HopwatchApp {
             }
         }
 
+        GlobalHotkeyManager.shared.onHotkeyPressed = {
+            delegate.openDashboard()
+        }
+
         if Defaults.hasOnboarded {
+            let currentVersion = Defaults.appVersion
+            if let lastSeen = Defaults.lastSeenAppVersion, lastSeen != currentVersion {
+                Defaults.lastSeenAppVersion = currentVersion
+                NSApp.setActivationPolicy(.regular)
+                openWindow(id: WindowID.whatsNew)
+                NSApp.activate(ignoringOtherApps: true)
+                didOpenWindow = true
+            } else if Defaults.lastSeenAppVersion == nil {
+                Defaults.lastSeenAppVersion = currentVersion
+            }
+
             // Grants can be revoked in System Settings between launches, so
             // the stored answer is a fact about last time, not about now.
             await coordinator.alerts.refreshAuthorization()
@@ -132,13 +193,18 @@ extension HopwatchApp {
             // open and focus the dashboard window.
             if !didOpenWindow && (delegate.pendingOpenDashboard || !CommandLine.arguments.contains("--background")) {
                 delegate.pendingOpenDashboard = false
+                NSApp.setActivationPolicy(.regular)
                 openWindow(id: WindowID.dashboard)
+                for window in NSApp.windows where window.canBecomeMain && !(window.className.contains("NSStatusBarWindow")) {
+                    window.makeKeyAndOrderFront(nil)
+                }
                 NSApp.activate(ignoringOtherApps: true)
                 didOpenWindow = true
             }
         } else {
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.setActivationPolicy(.regular)
             openWindow(id: WindowID.onboarding)
+            NSApp.activate(ignoringOtherApps: true)
             didOpenWindow = true
         }
 
@@ -156,16 +222,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     /// and leave the first orphaned.
     @MainActor var didBootstrap = false
     @MainActor var openDashboardHandler: (@MainActor () -> Void)?
+    @MainActor var openSoftwareUpdateHandler: (@MainActor () -> Void)?
     @MainActor var pendingOpenDashboard = false
 
     @MainActor
     func openDashboard() {
+        NSApp.setActivationPolicy(.regular)
         if let openDashboardHandler {
             openDashboardHandler()
         } else {
             pendingOpenDashboard = true
         }
+        for window in NSApp.windows where window.canBecomeMain && !(window.className.contains("NSStatusBarWindow")) {
+            window.makeKeyAndOrderFront(nil)
+        }
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @MainActor
+    func openSoftwareUpdate() {
+        if let openSoftwareUpdateHandler {
+            openSoftwareUpdateHandler()
+        } else {
+            NSApp.setActivationPolicy(.regular)
+            for window in NSApp.windows where window.canBecomeMain && !(window.className.contains("NSStatusBarWindow")) {
+                if window.identifier?.rawValue.contains(WindowID.softwareUpdate) == true {
+                    window.makeKeyAndOrderFront(nil)
+                }
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     @MainActor
@@ -208,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
         // `GalleryMode.scheduleIfRequested`. `bootstrap()` is what keeps it
         // from starting the monitor.
         if GalleryMode.scheduleIfRequested() { return }
+        if VisualAuditMode.scheduleIfRequested() { return }
         if runVerifyIfNeeded() {
             // `runVerifyIfNeeded`'s harness exits the process itself; this
             // is reached only if it somehow returned, in which case stop
@@ -267,6 +354,8 @@ enum WindowID {
     static let dashboard = "dashboard"
     static let settings = "settings"
     static let onboarding = "onboarding"
+    static let whatsNew = "whatsNew"
+    static let softwareUpdate = "softwareUpdate"
 }
 
 /// Layer one of four: the menu-bar item itself.
@@ -300,6 +389,20 @@ struct MenuBarLabel: View {
                 if let ping = pingString {
                     Text(ping).font(Theme.Font.compactMonospace)
                 }
+            case .dotPingAndLoss:
+                if let ping = pingString {
+                    if let loss = lossString {
+                        Text("\(ping) · \(loss)").font(Theme.Font.compactMonospace)
+                    } else {
+                        Text(ping).font(Theme.Font.compactMonospace)
+                    }
+                }
+            case .dynamic:
+                if coordinator.currentHealth != .healthy && coordinator.currentHealth != .checking {
+                    if let ping = pingString {
+                        Text(ping).font(Theme.Font.compactMonospace)
+                    }
+                }
             }
         }
     }
@@ -315,11 +418,11 @@ struct MenuBarLabel: View {
     /// template, so the symbol is rasterised here with an explicit palette
     /// colour and `isTemplate = false`.
     ///
-    /// Colour is never the only signal — the three symbols differ in shape
+    /// Colour is never the only signal — the symbols differ in shape
     /// as well, which is what makes the state readable to someone who can't
     /// distinguish red from green.
     @MainActor
-    private static func dot(for health: Health) -> NSImage {
+    static func dot(for health: Health) -> NSImage {
         if let cached = dotCache[health.symbol] { return cached }
         let colour = health.nsColor
         let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
@@ -342,14 +445,14 @@ struct MenuBarLabel: View {
     // ping beside a red dot.
     private var countryISO: String? {
         if coordinator.linkIsDown { return nil }
-        return coordinator.liveSample?.publicInfo.countryISO
-            ?? coordinator.currentNetworkRun?.snapshot.publicInfo.countryISO
+        let iso = coordinator.currentPublicInfo?.countryISO
+        guard let iso, !iso.isEmpty else { return nil }
+        return iso
     }
 
     private var publicIP: String? {
         if coordinator.linkIsDown { return nil }
-        let ip = coordinator.liveSample?.publicInfo.ip
-            ?? coordinator.currentNetworkRun?.snapshot.publicInfo.ip
+        let ip = coordinator.currentPublicInfo?.ip
         guard let ip, !ip.isEmpty else { return nil }
         // IPv6 addresses are far too long for a menu bar. Show the last
         // group, which is the part that actually changes.
@@ -360,6 +463,26 @@ struct MenuBarLabel: View {
     static func formatPing(internetRtt: Double?, gatewayRtt: Double?,
                            filtering: EffectiveLoss.Filtering = .none) -> String? {
         PingReadout.menuBarPing(internetRtt: internetRtt, gatewayRtt: gatewayRtt, filtering: filtering)
+    }
+
+    static func formatLoss(lossPct: Double?) -> String? {
+        formatLoss(lossPct: lossPct, lastProbeLossPct: nil)
+    }
+
+    static func formatLoss(lossPct: Double?, lastProbeLossPct: Double?) -> String? {
+        guard let lossPct, lossPct >= 0 else { return nil }
+        if EffectiveLoss.isRecovering(windowLoss: lossPct, lastProbeLoss: lastProbeLossPct) {
+            return "\(LossFormatter.formatPct(lossPct)) avg"
+        }
+        return "\(LossFormatter.formatPct(lossPct)) loss"
+    }
+
+    private var lossString: String? {
+        if coordinator.linkIsDown { return nil }
+        let filtering = EffectiveLoss.filtering(sample: coordinator.monitor.latest)
+        let loss = filtering.internetLeg ? nil : (coordinator.liveSample?.internet.lossPct ?? coordinator.currentNetworkRun?.snapshot.internetLatency.lossPct)
+        let lastProbe = filtering.internetLeg ? nil : coordinator.liveSample?.internet.lastProbeLossPct
+        return Self.formatLoss(lossPct: loss, lastProbeLossPct: lastProbe)
     }
 
     private var pingString: String? {
@@ -373,3 +496,5 @@ struct MenuBarLabel: View {
         )
     }
 }
+
+

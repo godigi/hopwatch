@@ -247,7 +247,7 @@ RULES: list[dict[str, object]] = [
         "title": "Joined to a network with no route out",
         "category": "router",
         "severity": "critical",
-        "scope": "scan",
+        "scope": "both",
         "blurb": (
             "Your Mac is associated and holds an address from this "
             "network, but the network has given it no route to the "
@@ -267,6 +267,7 @@ RULES: list[dict[str, object]] = [
             "it can fix that."
         ),
         "fix_target": "you",
+        "repairs": ["open-sign-in"],
     },
     {
         "id": "W1",
@@ -369,7 +370,7 @@ RULES: list[dict[str, object]] = [
         "title": "Wi-Fi transmit rate collapsed",
         "category": "wifi",
         "severity": "warn",
-        "scope": "scan",
+        "scope": "both",
         "blurb": (
             "Your Wi-Fi signal reads strong but the negotiated transmit "
             "rate has collapsed due to interference or multipath obstacles, "
@@ -562,12 +563,13 @@ RULES: list[dict[str, object]] = [
         "scope": "both",
         "blurb": (
             "Your Mac is losing packets between your Mac and your router "
-            "— the connection between your Mac and your router is "
-            "severely degraded. With a strong Wi-Fi signal the likely "
-            "cause is the router struggling to hear your Mac back, so "
-            "moving closer helps; either way, a reboot of the router "
-            "(power off, wait, then power back on) clears this in most "
-            "cases. On ethernet, check the cable."
+            "— the connection at the local router is severely degraded. "
+            "When your Wi-Fi signal is strong, wireless distance is ruled "
+            "out: the router or access point hardware itself is overloaded, "
+            "stalling, or rebooting (or, on hotel and guest networks that "
+            "block router pings, the upstream internet provider connection "
+            "is failing). A reboot of the router clears a wedged box in "
+            "most cases; on ethernet, check the cable."
         ),
         "doc": "DIAGNOSIS-RULES.md#g2--gateway-loss-with-healthy-wifi",
         "impacts": {"calls": "broken", "streaming": "degraded", "gaming": "broken",
@@ -578,10 +580,11 @@ RULES: list[dict[str, object]] = [
             "day, the router is failing and wants replacing."
         ),
         "fix_away": (
-            "Ask whoever runs this network to restart the router — tell "
-            "them your Mac is losing packets to it while the Wi-Fi signal "
-            "is strong, which is the detail that distinguishes a bad router "
-            "from a bad radio."
+            "Ask whoever runs this network to restart the router or check "
+            "their internet provider connection — tell them your Mac is "
+            "losing packets while the Wi-Fi signal is strong, which points "
+            "to overloaded router hardware or an upstream provider outage "
+            "rather than wireless range."
         ),
         "fix_target": "your_router",
     },
@@ -690,7 +693,7 @@ RULES: list[dict[str, object]] = [
         "scope": "both",
         "blurb": (
             "Some traffic is being lost on the way out to the internet "
-            "even though the router itself is clean — enough to cause "
+            "while your router isn't dropping packets — enough to cause "
             "an occasional stutter or stall, but not enough to break the "
             "connection outright. It's often tied to time-of-day "
             "congestion on the ISP's local segment, so it's worth "
@@ -910,7 +913,7 @@ RULES: list[dict[str, object]] = [
             "server stay quiet while this one is firing."
         ),
         "doc": "DIAGNOSIS-RULES.md#conn-1--new-connections-are-being-refused-or-dropped",
-        "impacts": {"calls": "degraded", "streaming": "degraded", "browsing": "degraded"},
+        "impacts": {"browsing": "degraded"},
         "fix": (
             "If the report names an app, quit it and run the check again. "
             "Otherwise restart your router, which empties its list of open "
@@ -1854,9 +1857,8 @@ RULES: list[dict[str, object]] = [
             "the login or terms page hotel, airport, and coffee-shop WiFi "
             "often require before real internet access works. Open a "
             "browser and complete the portal; nothing else will work "
-            "until it's accepted. Critical when nothing is getting "
-            "through, a warning when traffic still flows and the portal "
-            "is only waiting to cut it off."
+            "until it's accepted. Some traffic may still appear to flow "
+            "until you sign in or accept the portal terms."
         ),
         "doc": "DIAGNOSIS-RULES.md#cp-1--captive-portal-blocking-real-access",
         "impacts": {"calls": "broken", "streaming": "broken", "gaming": "broken",

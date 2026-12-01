@@ -25,7 +25,8 @@ enum Defaults {
     /// app happens to construct things in unable to matter: every getter
     /// and setter below goes through `d`, so registration is guaranteed to
     /// have already run by the time any of them do.
-    private static let d: UserDefaults = {
+    // UserDefaults is documented thread-safe by Apple across threads.
+    private nonisolated(unsafe) static let d: UserDefaults = {
         let defaults = UserDefaults.standard
         defaults.register(defaults: [
             Key.monitoringEnabled: true,
@@ -35,6 +36,7 @@ enum Defaults {
             Key.slowInterval: 300,
             Key.menuBarStyle: MenuBarStyle.dotAndFlag.rawValue,
             Key.expertExpanded: false,
+            Key.batterySaverCadence: true,
             Key.pauseOnDisplaySleep: true,
             Key.pauseOnBattery: false,
             Key.scanOnNewNetwork: true,
@@ -94,11 +96,14 @@ enum Defaults {
         static let expertExpanded     = "expertExpanded"
         static let binaryPath         = "netdiagBinaryPath"
         static let networkNames       = "networkNames"
+        static let networkNotes       = "networkNotes"
         static let networkMerges      = "networkMerges"
         static let networkOwned       = "networkOwned"
+        static let portalNetworks     = "portalNetworks"
         static let seenNetworks       = "seenNetworks"
         static let arrivalStates      = "arrivalStates"
         static let hasOnboarded       = "hasOnboarded"
+        static let batterySaverCadence = "batterySaverCadence"
         static let pauseOnDisplaySleep = "pauseOnDisplaySleep"
         static let pauseOnBattery     = "pauseOnBattery"
         static let scanOnNewNetwork   = "scanOnNewNetwork"
@@ -108,12 +113,18 @@ enum Defaults {
         static let notificationScope  = "notificationScope"
         static let showInDock         = "showInDock"
         static let autoCheckUpdates   = "autoCheckUpdates"
+        static let autoDownloadAndInstallUpdates = "autoDownloadAndInstallUpdates"
         static let lastUpdateCheck    = "lastUpdateCheck"
         static let lastNotifiedUpdateVersion = "lastNotifiedUpdateVersion"
+        static let skippedUpdateVersion = "skippedUpdateVersion"
         static let locationBannerDismissed = "locationBannerDismissed"
         static let phaseDurationSamples = "phaseDurationSamples"
         static let crashReportingEnabled = "crashReportingEnabled"
         static let autoReconnectWiFi  = "autoReconnectWiFi"
+        static let lastSeenAppVersion = "lastSeenAppVersion"
+        static let audioChimesEnabled = "audioChimesEnabled"
+        static let globalHotkeyEnabled = "globalHotkeyEnabled"
+        static let plainEnglishEnabled = "plainEnglishEnabled"
     }
 
     // MARK: - Recovery
@@ -137,6 +148,11 @@ enum Defaults {
         set { d.set(newValue, forKey: Key.autoCheckUpdates) }
     }
 
+    static var autoDownloadAndInstallUpdates: Bool {
+        get { d.object(forKey: Key.autoDownloadAndInstallUpdates) as? Bool ?? false }
+        set { d.set(newValue, forKey: Key.autoDownloadAndInstallUpdates) }
+    }
+
     static var lastUpdateCheck: Date? {
         get { d.object(forKey: Key.lastUpdateCheck) as? Date }
         set { d.set(newValue, forKey: Key.lastUpdateCheck) }
@@ -147,10 +163,51 @@ enum Defaults {
         set { d.set(newValue, forKey: Key.lastNotifiedUpdateVersion) }
     }
 
+    static var skippedUpdateVersion: String? {
+        get { d.string(forKey: Key.skippedUpdateVersion) }
+        set { d.set(newValue, forKey: Key.skippedUpdateVersion) }
+    }
+
+    static var lastSeenAppVersion: String? {
+        get { d.string(forKey: Key.lastSeenAppVersion) }
+        set { d.set(newValue, forKey: Key.lastSeenAppVersion) }
+    }
+
+    static func releaseNotes(for version: String) -> String? {
+        let clean = version.trimmingCharacters(in: CharacterSet(charactersIn: "vV \t\r\n"))
+        return d.string(forKey: "hopwatch.releaseNotes.\(clean)")
+    }
+
+    static func setReleaseNotes(_ notes: String, for version: String) {
+        let clean = version.trimmingCharacters(in: CharacterSet(charactersIn: "vV \t\r\n"))
+        d.set(notes, forKey: "hopwatch.releaseNotes.\(clean)")
+    }
+
+    // MARK: - Audio & Shortcuts
+
+    static var audioChimesEnabled: Bool {
+        get { d.object(forKey: Key.audioChimesEnabled) as? Bool ?? false }
+        set { d.set(newValue, forKey: Key.audioChimesEnabled) }
+    }
+
+    static var globalHotkeyEnabled: Bool {
+        get { d.object(forKey: Key.globalHotkeyEnabled) as? Bool ?? false }
+        set { d.set(newValue, forKey: Key.globalHotkeyEnabled) }
+    }
+
+    static var plainEnglishEnabled: Bool {
+        get { d.object(forKey: Key.plainEnglishEnabled) as? Bool ?? true }
+        set { d.set(newValue, forKey: Key.plainEnglishEnabled) }
+    }
+
     // MARK: - Monitoring
 
     static var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.10.0"
+        if let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+           bundleVer != "0.0.0-unstamped" && bundleVer != "0.10.0" {
+            return bundleVer
+        }
+        return ChangelogReader.latestVersion() ?? "1.23.1"
     }
 
     static var monitoringEnabled: Bool {
@@ -213,6 +270,10 @@ enum Defaults {
     /// absent): the default fast-tier interval.
     static let assumedMonitorCadenceS = 5
 
+    static var batterySaverCadence: Bool {
+        get { d.object(forKey: Key.batterySaverCadence) as? Bool ?? true }
+        set { d.set(newValue, forKey: Key.batterySaverCadence) }
+    }
     static var pauseOnDisplaySleep: Bool {
         get { d.bool(forKey: Key.pauseOnDisplaySleep) }
         set { d.set(newValue, forKey: Key.pauseOnDisplaySleep) }
@@ -281,6 +342,11 @@ enum Defaults {
         set { d.set(newValue, forKey: Key.networkNames) }
     }
 
+    static var networkNotes: [String: String] {
+        get { d.dictionary(forKey: Key.networkNotes) as? [String: String] ?? [:] }
+        set { d.set(newValue, forKey: Key.networkNotes) }
+    }
+
     static var networkMerges: [String: String] {
         get { d.dictionary(forKey: Key.networkMerges) as? [String: String] ?? [:] }
         set { d.set(newValue, forKey: Key.networkMerges) }
@@ -289,6 +355,25 @@ enum Defaults {
     static var networkOwned: Set<String> {
         get { Set(d.stringArray(forKey: Key.networkOwned) ?? []) }
         set { d.set(Array(newValue).sorted(), forKey: Key.networkOwned) }
+    }
+
+    static var portalNetworks: Set<String> {
+        get { Set(d.stringArray(forKey: Key.portalNetworks) ?? []) }
+        set { d.set(Array(newValue).sorted(), forKey: Key.portalNetworks) }
+    }
+
+    static func recordPortalNetwork(_ key: String) {
+        guard !key.isEmpty else { return }
+        var current = portalNetworks
+        current.insert(key)
+        portalNetworks = current
+    }
+
+    static func removePortalNetwork(_ key: String) {
+        guard !key.isEmpty else { return }
+        var current = portalNetworks
+        current.remove(key)
+        portalNetworks = current
     }
 
     // MARK: - Scan progress weighting
@@ -330,10 +415,16 @@ enum Defaults {
     static var arrivalStates: [String: ArrivalState] {
         get {
             guard let data = d.data(forKey: Key.arrivalStates) else { return [:] }
-            return (try? JSONDecoder().decode([String: ArrivalState].self, from: data)) ?? [:]
+            let states = (try? JSONDecoder().decode([String: ArrivalState].self, from: data)) ?? [:]
+            let sanitized = states.filter { !NetworkIdentity.isPrivateOrLocalGateway($0.key) }
+            if sanitized.count != states.count, let cleanData = try? JSONEncoder().encode(sanitized) {
+                d.set(cleanData, forKey: Key.arrivalStates)
+            }
+            return sanitized
         }
         set {
-            guard let data = try? JSONEncoder().encode(newValue) else { return }
+            let sanitized = newValue.filter { !NetworkIdentity.isPrivateOrLocalGateway($0.key) }
+            guard let data = try? JSONEncoder().encode(sanitized) else { return }
             d.set(data, forKey: Key.arrivalStates)
         }
     }
@@ -366,8 +457,14 @@ enum Defaults {
     /// run, and a second pass would resurrect networks the user has since
     /// been re-checked on.
     static func migrateArrivalStatesIfNeeded() {
-        guard d.data(forKey: Key.arrivalStates) == nil else { return }
-        arrivalStates = migratedArrivalStates(from: legacySeenNetworks)
+        if d.data(forKey: Key.arrivalStates) == nil {
+            arrivalStates = migratedArrivalStates(from: legacySeenNetworks)
+        } else {
+            // Purge any legacy private/local gateway IP keys (e.g. gw:192.168.1.1)
+            // from persisted arrivalStates so common subnets never falsely suppress
+            // new network arrival checks.
+            _ = arrivalStates
+        }
     }
 
     // MARK: - Alerts
@@ -400,15 +497,19 @@ enum MenuBarStyle: String, CaseIterable, Identifiable {
     case dotAndFlag = "dot+flag"
     case dotFlagAndIP = "dot+flag+ip"
     case dotAndPing = "dot+ping"
+    case dotPingAndLoss = "dot+ping+loss"
+    case dynamic = "dynamic"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .dotOnly:      return "Status dot only"
-        case .dotAndFlag:   return "Status dot and country flag"
-        case .dotFlagAndIP: return "Status dot, flag, and IP address"
-        case .dotAndPing:   return "Dot and ping time"
+        case .dotOnly:        return "Status dot only"
+        case .dotAndFlag:     return "Status dot and country flag"
+        case .dotFlagAndIP:   return "Status dot, flag, and IP address"
+        case .dotAndPing:     return "Dot and ping time"
+        case .dotPingAndLoss: return "Dot, ping time, and packet loss"
+        case .dynamic:        return "Smart / Dynamic (Minimal, shows ping when degraded)"
         }
     }
 }

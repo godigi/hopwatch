@@ -123,8 +123,11 @@ MON_VPN_ACTIVE=0
 MON_VPN_TYPE=""
 MON_VPN_NAME=""
 MON_GW_LOSS=""
+MON_GW_LAST_LOSS=""
 MON_INET_LOSS=""
+MON_INET_LAST_LOSS=""
 MON_INET_LOSS_ALT=""
+MON_INET_LAST_LOSS_ALT=""
 MON_GW_RTT=""
 # Read by _mon_emit even on a cycle that never probed (the "paused" sample
 # the loop announces before its first probe), and bin/hopwatch runs under
@@ -200,6 +203,7 @@ MON_WIFI_RSSI=""
 MON_WIFI_NOISE=""
 MON_WIFI_SNR=""
 MON_WIFI_CHAN=""
+MON_WIFI_TX_RATE=""
 MON_DNS_OK=""
 # The same question put to a second, unrelated resolver, asked only after the
 # first went unanswered (rule CONN-1). "" = not asked.
@@ -231,6 +235,7 @@ MON_PUB_CC_ISO=""
 MON_PUB_CITY=""
 MON_PUBLIC_OK=""
 MON_CAPTIVE=""
+MON_CAPTIVE_URL=""
 MON_RULES=""
 MON_CLEARABLE_RULES=""
 MON_BROWSER_CHECKED=0
@@ -247,6 +252,10 @@ MON_PAUSED=0
 MON_REFRESH_REQUESTED=0
 # The pid of the interruptible sleep in _mon_sleep, so a stop signal can end it.
 MON_SLEEP_PID=""
+MON_WAIT_RC=0
+# The type ("wifi" / "wired") of the link as of the last cycle it was up, so a
+# drop can be attributed to the right kind of link; see _mon_wired_drop.
+MON_LAST_LINK_TYPE=""
 # Set when _mon_emit failed and the loop stopped on it; see the end of
 # monitor_run.
 MON_EMIT_FAILED=0
@@ -323,6 +332,8 @@ MON_CK_LAST_IN="" MON_CK_LAST=0
 # suppresses a spurious "everything changed" on the first sample.
 MON_HAVE_PREV=0
 MON_PREV_PUB_IP=""
+MON_PREV_PUB_IPV4=""
+MON_PREV_PUB_IPV6=""
 MON_PREV_PUB_CC=""
 MON_PREV_PUB_ISP=""
 MON_PREV_VPN_ACTIVE=""
@@ -336,6 +347,16 @@ MON_PREV_CADENCE=""
 MON_GAP_S=""
 MON_PREV_INTERFACE=""
 MON_PREV_RULES=""
+# What the monitor was on, and what was firing there, when it moved to a
+# different network this cycle; empty on every other cycle. See the network
+# change in monitor_run: it is what lets the journal close the old network's
+# episodes. MON_PREV_NETWORK_LABEL is the label of the network as of the last
+# emitted sample, kept because by the time a change is noticed the label
+# variable already holds the new one.
+MON_LEFT_NETWORK=""
+MON_LEFT_LABEL=""
+MON_LEFT_RULES=""
+MON_PREV_NETWORK_LABEL=""
 
 # ── Fast tier ────────────────────────────────────────────────────────────
 
@@ -368,10 +389,29 @@ _mon_probe_offline() {
     MON_OFFLINE_REASON="self-assigned"
   else
     MON_OFFLINE_REASON="no-route"
+    # Joined, and holding a real lease, with no default route: this is N1c's
+    # state. _mon_probe_link only reads an address through the default
+    # route's interface, so with no route MON_LOCAL_IP was always empty here
+    # and _mon_rules fell through to N1, "nothing joined", the false claim
+    # N1c exists to avoid. The address read just above is the evidence.
+    [ -n "$MON_LOCAL_IP" ] || MON_LOCAL_IP="$ip"
   fi
   if [ -n "$MON_ID_IFACE_TYPE" ]; then
     MON_INTERFACE="$wifi_dev"
   fi
+}
+
+# True when the link that was lost was a wired one. Wi-Fi-specific verdicts
+# (WJ-1 "Wi-Fi dropped and has not rejoined", the automatic Wi-Fi reconnect)
+# are about the radio, and _mon_probe_offline looks at the Wi-Fi device
+# whatever was lost: an Ethernet-only Mac with the radio on and no network in
+# range reads "wifi-not-joined" the moment its cable or switch goes. The type
+# comes from the held identity, and failing that from the last cycle the link
+# was up; unknown stays unknown and leaves the Wi-Fi path as it was, since
+# "wired" is a claim about a port that was actually looked at.
+_mon_wired_drop() {
+  local kind="${MON_ID_IFACE_TYPE:-$MON_LAST_LINK_TYPE}"
+  [ "$kind" = "wired" ]
 }
 
 # One `route -n get default` for both fields: it is a syscall to the
@@ -429,10 +469,30 @@ _mon_probe_link() {
   # Gateway MAC from the ARP cache — a local table read, no packets. This
   # is the strongest identity a network has and the thing "you're not on
   # the network you think you are" keys off.
+  #
+  # macOS with ifscoped routes (standard for Wi-Fi) reports entries in `arp -an`
+  # but `arp -n <ip>` returns "-- no entry". Check `arp -an` first, then fall back.
   MON_GW_MAC=""
   if [ -n "$MON_GATEWAY" ]; then
-    MON_GW_MAC="$(arp -n "$MON_GATEWAY" 2>/dev/null \
-      | awk '/ at /{ if ($4 != "(incomplete)") print $4; exit }')"
+    MON_GW_MAC="$(arp -an 2>/dev/null \
+      | awk -v gw="$MON_GATEWAY" '
+          / at / && $4 != "(incomplete)" {
+            ip = $2
+            gsub(/[()]/, "", ip)
+            if (ip == gw) { print $4; exit }
+          }')"
+    if [ -z "$MON_GW_MAC" ]; then
+      MON_GW_MAC="$(arp -n "$MON_GATEWAY" 2>/dev/null \
+        | awk '/ at /{ if ($4 != "(incomplete)") print $4; exit }')"
+    fi
+    if [ -z "$MON_GW_MAC" ] && [ -n "$MON_INTERFACE" ]; then
+      local ipconfig_out
+      ipconfig_out="$(ipconfig getsummary "$MON_INTERFACE" 2>/dev/null || true)"
+      MON_GW_MAC="$(printf '%s\n' "$ipconfig_out" | awk '
+        /SERVERID.*Addr/ { print $NF; exit }
+        /source link-address option.*:/ { print $NF; exit }
+      ')"
+    fi
   fi
   _mon_hold_gw_mac "$EPOCHSECONDS"
   # What the network id was built from is also the best answer to "what kind
@@ -583,6 +643,19 @@ _mon_loss_pct() {
   }'
 }
 
+# Compute the single-probe loss percentage from the newest "sent:lost" pair
+# in a rolling history string. Prints nothing when the history is empty.
+_mon_last_probe_loss_from_hist() {
+  local hist="$1"
+  [ -n "$hist" ] || return 0
+  local latest="${hist##* }"
+  local sent="${latest%%:*}"
+  local lost="${latest##*:}"
+  case "$sent" in ''|*[!0-9]*|0) return 0 ;; esac
+  case "$lost" in ''|*[!0-9]*) return 0 ;; esac
+  awk -v s="$sent" -v l="$lost" 'BEGIN { printf "%.0f", l * 100 / s }'
+}
+
 # Clear both windows: a dead link or a different network invalidates every
 # reading in them. Stale packets from before the change would dilute a
 # fresh problem; a window half full of the old network is measuring
@@ -591,6 +664,9 @@ _mon_loss_reset() {
   MON_GW_HIST=""
   MON_INET_HIST=""
   MON_INET_HIST_ALT=""
+  MON_GW_LAST_LOSS=""
+  MON_INET_LAST_LOSS=""
+  MON_INET_LAST_LOSS_ALT=""
 }
 
 # Parse ping's -q summary into raw counts, fold it into a leg's history,
@@ -623,7 +699,7 @@ _mon_loss_fold() {
 }
 
 _mon_probe_gateway() {
-  MON_GW_LOSS=""; MON_GW_RTT=""; MON_GW_JITTER=""
+  MON_GW_LOSS=""; MON_GW_LAST_LOSS=""; MON_GW_RTT=""; MON_GW_JITTER=""
   [ -n "$MON_GATEWAY" ] || return 0
   local out summary
   # -q: summary only. The scanner keeps the per-packet lines because it
@@ -649,6 +725,7 @@ _mon_probe_gateway() {
   summary="$(_mon_loss_fold "$MON_GW_HIST" "$out" "$MONITOR_PING_COUNT")"
   MON_GW_HIST="${summary%%|*}"
   MON_GW_LOSS="${summary#*|}"
+  MON_GW_LAST_LOSS="$(_mon_last_probe_loss_from_hist "$MON_GW_HIST")"
   local _gw_parsed
   _gw_parsed="$(ping_parse_summary "$out")"
   MON_GW_RTT="$(printf '%s' "$_gw_parsed" | cut -d'|' -f2)"
@@ -696,6 +773,34 @@ _mon_probe_dns() {
   MON_DNS_TCP_DNS_OK="$DNS_TCP_DNS_OK"
 }
 
+# Wait for one background probe, and keep waiting when a trapped signal ends
+# the `wait` instead of the probe. bash returns from `wait` with a status
+# above 128 the moment USR1/USR2/ALRM/INT/TERM arrives, with the child still
+# running; taking that for the child's own status turned a refresh nudge
+# mid-probe into a failed TCP check (with_timeout reports any >128 as a
+# timeout) or into an empty ping file that wiped the loss window. The child
+# is told apart from its status by whether it still exists: an interrupted
+# wait leaves it running or an unreaped zombie, a finished one is reaped.
+# A stop in progress abandons the wait, as the interrupted `wait` always did,
+# so SIGTERM is not held up behind a probe. Sets MON_WAIT_RC.
+_mon_wait_pid() {
+  local pid="$1" rc
+  MON_WAIT_RC=0
+  while :; do
+    # `|| rc=$?`, not a bare wait: a probe's non-zero exit is its answer, and
+    # must not abort a caller that runs under errexit.
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+    # 128 and below is an exit status. Above it is a signal, and only when
+    # the probe is still there was it the wait that the signal ended.
+    if [ "$rc" -le 128 ] || ! kill -0 "$pid" 2>/dev/null; then
+      MON_WAIT_RC="$rc"
+      return 0
+    fi
+    if [ "$MON_STOP" -ne 0 ]; then MON_WAIT_RC=124; return 0; fi
+  done
+}
+
 _mon_probe_tcp() {
   MON_TCP_OK=""; MON_TCP_LINES=""
   [ "$MON_LINK_UP" -eq 1 ] || return 0
@@ -708,7 +813,14 @@ _mon_probe_tcp() {
   for entry in "1.1.1.1:443" "8.8.8.8:443"; do
     host="${entry%:*}"; port="${entry##*:}"
     t0="$EPOCHREALTIME"
-    if with_timeout 4 nc -G 3 -z "$host" "$port" >/dev/null 2>&1; then
+    # In a background subshell, then _mon_wait_pid: with_timeout run directly
+    # in this shell reports a trapped signal arriving mid-probe as a timeout.
+    # `set +e` because the `if` this used to sit in is what kept errexit off
+    # inside with_timeout, whose reaping `wait` of its own killer returns the
+    # killer's SIGTERM status.
+    ( set +e; with_timeout 4 nc -G 3 -z "$host" "$port" ) >/dev/null 2>&1 &
+    _mon_wait_pid "$!"
+    if [ "$MON_WAIT_RC" -eq 0 ]; then
       ms="$(awk -v a="$t0" -v b="$EPOCHREALTIME" 'BEGIN{printf "%.0f", (b-a)*1000}')"
       MON_TCP_LINES+="${host}|${port}|1|${ms}"$'\n'
       any=1
@@ -720,7 +832,7 @@ _mon_probe_tcp() {
 }
 
 _mon_probe_internet() {
-  MON_INET_LOSS=""; MON_INET_LOSS_ALT=""; MON_INET_RTT=""; MON_INET_JITTER=""
+  MON_INET_LOSS=""; MON_INET_LAST_LOSS=""; MON_INET_LOSS_ALT=""; MON_INET_LAST_LOSS_ALT=""; MON_INET_RTT=""; MON_INET_JITTER=""
   [ "$MON_LINK_UP" -eq 1 ] || return 0
   local out out_alt summary summary_alt tmp_dir target target_alt
   target="${INET_TARGET:-1.1.1.1}"
@@ -746,8 +858,8 @@ _mon_probe_internet() {
   with_timeout 8 ping -q -c "$MONITOR_INET_PING_COUNT" -i "$LOSS_PROBE_INTERVAL" \
     -W "$PING_REPLY_WAIT_MS" "$target_alt" >"$tmp_dir/alternate" 2>/dev/null &
   local pid_b=$!
-  wait "$pid_a" 2>/dev/null || true
-  wait "$pid_b" 2>/dev/null || true
+  _mon_wait_pid "$pid_a"
+  _mon_wait_pid "$pid_b"
   out="$(cat "$tmp_dir/primary" 2>/dev/null || true)"
   out_alt="$(cat "$tmp_dir/alternate" 2>/dev/null || true)"
   rm -rf "$tmp_dir"
@@ -755,9 +867,11 @@ _mon_probe_internet() {
   summary="$(_mon_loss_fold "$MON_INET_HIST" "$out" "$MONITOR_INET_PING_COUNT")"
   MON_INET_HIST="${summary%%|*}"
   MON_INET_LOSS="${summary#*|}"
+  MON_INET_LAST_LOSS="$(_mon_last_probe_loss_from_hist "$MON_INET_HIST")"
   summary_alt="$(_mon_loss_fold "$MON_INET_HIST_ALT" "$out_alt" "$MONITOR_INET_PING_COUNT")"
   MON_INET_HIST_ALT="${summary_alt%%|*}"
   MON_INET_LOSS_ALT="${summary_alt#*|}"
+  MON_INET_LAST_LOSS_ALT="$(_mon_last_probe_loss_from_hist "$MON_INET_HIST_ALT")"
   local _inet_parsed
   _inet_parsed="$(ping_parse_summary "$out")"
   MON_INET_RTT="$(printf '%s' "$_inet_parsed" | cut -d'|' -f2)"
@@ -788,8 +902,8 @@ _mon_probe_web() {
     --connect-timeout 1 --max-time 2 \
     https://www.gstatic.com/generate_204 >"$tmp_dir/google" 2>/dev/null &
   local pid_b=$!
-  wait "$pid_a" 2>/dev/null || true
-  wait "$pid_b" 2>/dev/null || true
+  _mon_wait_pid "$pid_a"
+  _mon_wait_pid "$pid_b"
 
   code_a="$(cat "$tmp_dir/cloudflare" 2>/dev/null || true)"
   code_b="$(cat "$tmp_dir/google" 2>/dev/null || true)"
@@ -821,7 +935,7 @@ _mon_web_verdict() {
 }
 
 _mon_probe_wifi_signal() {
-  MON_WIFI_RSSI=""; MON_WIFI_NOISE=""; MON_WIFI_SNR=""; MON_WIFI_CHAN=""
+  MON_WIFI_RSSI=""; MON_WIFI_NOISE=""; MON_WIFI_SNR=""; MON_WIFI_CHAN=""; MON_WIFI_TX_RATE=""
   [ "$MON_IFACE_TYPE" = "wifi" ] || return 0
   local out=""
   local helper="${HELPERS_DIR:-$(dirname "${BASH_SOURCE[0]}")/../helpers}/wifi_telemetry.py"
@@ -836,16 +950,18 @@ _mon_probe_wifi_signal() {
     [ -n "$raw" ] && out="$(wifi_parse_wdutil "$raw")"
   fi
   [ -n "$out" ] || return 0
-  local rssi noise chan _
+  local rssi noise chan tx_rate _
   {
-    # Fields 1-3 only; the parser's SSID/BSSID tail is scanner policy.
-    IFS="$WIFI_FS" read -r rssi noise chan _
+    # Fields 1-4 (rssi, noise, channel, tx_rate); the SSID/BSSID tail is scanner policy.
+    IFS="$WIFI_FS" read -r rssi noise chan tx_rate _
   } <<<"$out"
   is_numeric "$rssi"  || rssi=""
   is_numeric "$noise" || noise=""
+  is_numeric "$tx_rate" || tx_rate=""
   MON_WIFI_RSSI="$rssi"
   MON_WIFI_NOISE="$noise"
   MON_WIFI_CHAN="$chan"
+  MON_WIFI_TX_RATE="$tx_rate"
   if [ -n "$rssi" ] && [ -n "$noise" ]; then
     MON_WIFI_SNR=$((rssi - noise))
   fi
@@ -875,7 +991,7 @@ _mon_probe_browser() {
 # ── Slow tier ────────────────────────────────────────────────────────────
 
 _mon_probe_public() {
-  MON_PUBLIC_OK=""; MON_CAPTIVE=""
+  MON_PUBLIC_OK=""; MON_CAPTIVE=""; MON_CAPTIVE_URL=""
   # Cleared before the fetch, not only when it returns a body: a lookup that
   # fails (captive portal, certificate error, timeout) must not leave the
   # previous network's IP, ISP and country in the sample as if current.
@@ -886,29 +1002,83 @@ _mon_probe_public() {
   local out
   out="$(curl -4 -s -m 4 https://ifconfig.co/json 2>/dev/null || curl -s -m 4 https://ifconfig.co/json 2>/dev/null || true)"
   if [ -n "$out" ]; then
-    MON_PUBLIC_OK=1
     [[ "$out" =~ \"ip\":[[:space:]]*\"([^\"]*)\" ]] && MON_PUB_IP="${BASH_REMATCH[1]}"
     [[ "$out" =~ \"asn_org\":[[:space:]]*\"([^\"]*)\" ]] && MON_PUB_ISP="${BASH_REMATCH[1]}"
     [[ "$out" =~ \"asn\":[[:space:]]*\"([^\"]*)\" ]] && MON_PUB_ASN="${BASH_REMATCH[1]}"
     [[ "$out" =~ \"city\":[[:space:]]*\"([^\"]*)\" ]] && MON_PUB_CITY="${BASH_REMATCH[1]}"
     [[ "$out" =~ \"country\":[[:space:]]*\"([^\"]*)\" ]] && MON_PUB_CC="${BASH_REMATCH[1]}"
     [[ "$out" =~ \"country_iso\":[[:space:]]*\"([^\"]*)\" ]] && MON_PUB_CC_ISO="${BASH_REMATCH[1]}"
+    if [ -n "$MON_PUB_IP" ]; then
+      MON_PUBLIC_OK=1
+    else
+      MON_PUBLIC_OK=0
+    fi
   else
     MON_PUBLIC_OK=0
   fi
   # Body captured for the same reason lib/public.sh captures it: a portal
   # that answers 200 with its login page is invisible in the status alone.
-  local captive_raw captive_code captive_body
-  captive_raw="$(curl -s -m 3 -w '\n%{http_code}' \
+  local captive_raw captive_code captive_body captive_url=""
+  captive_raw="$(curl -s -m 3 -w $'\n__METADATA__\n%{http_code}\n%{redirect_url}\n' \
     "$CAPTIVE_CANARY_URL" 2>/dev/null || true)"
-  captive_code="${captive_raw##*$'\n'}"
-  captive_body="${captive_raw%$'\n'*}"
+  captive_body="${captive_raw%%$'\n'__METADATA__*}"
+  local captive_meta="${captive_raw##*$'\n'__METADATA__$'\n'}"
+  { read -r captive_code || true; read -r captive_url || true; } <<< "$captive_meta"
   # Same classifier lib/public.sh uses — see lib/common.sh.
   case "$(captive_portal_classify "$captive_code" "$captive_body")" in
-    ok)     MON_CAPTIVE=0 ;;
-    portal) MON_CAPTIVE=1 ;;
-    *)      MON_CAPTIVE="" ;;
+    ok)
+      MON_CAPTIVE=0
+      MON_CAPTIVE_URL=""
+      ;;
+    portal)
+      MON_CAPTIVE=1
+      MON_CAPTIVE_URL="${captive_url:-}"
+      ;;
+    *)
+      # Primary canary probe failed (unknown) — often due to custom DNS blocking resolution.
+      # Fallback 1: Query DHCP-provided DNS server or gateway directly for canary host
+      local dhcp_dns=""
+      if [ -n "$MON_INTERFACE" ]; then
+        dhcp_dns="$(ipconfig getoption "$MON_INTERFACE" domain_name_server 2>/dev/null | awk '{print $1; exit}' || true)"
+      fi
+      [ -n "$dhcp_dns" ] || dhcp_dns="$MON_GATEWAY"
+      local resolved_ip=""
+      if [ -n "$dhcp_dns" ] && type dig >/dev/null 2>&1; then
+        resolved_ip="$(dig @"$dhcp_dns" +short +time=1 "$CAPTIVE_CANARY_HOST" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+      fi
+      if [ -n "$resolved_ip" ]; then
+        local fb_raw fb_body fb_meta fb_code fb_url
+        fb_raw="$(curl -s -m 3 -w $'\n__METADATA__\n%{http_code}\n%{redirect_url}\n' \
+          --resolve "$CAPTIVE_CANARY_HOST:80:$resolved_ip" "$CAPTIVE_CANARY_URL" 2>/dev/null || true)"
+        fb_body="${fb_raw%%$'\n'__METADATA__*}"
+        fb_meta="${fb_raw##*$'\n'__METADATA__$'\n'}"
+        { read -r fb_code || true; read -r fb_url || true; } <<< "$fb_meta"
+        case "$(captive_portal_classify "$fb_code" "$fb_body")" in
+          ok)
+            MON_CAPTIVE=0
+            MON_CAPTIVE_URL=""
+            ;;
+          portal)
+            MON_CAPTIVE=1
+            MON_CAPTIVE_URL="${fb_url:-}"
+            ;;
+        esac
+      fi
+
+      # Fallback 2: Check macOS DynamicStore CaptiveNetwork state
+      if [ -z "$MON_CAPTIVE" ] && [ -n "$MON_INTERFACE" ]; then
+        local sc_out
+        sc_out="$(echo "get State:/Network/Interface/$MON_INTERFACE/CaptiveNetwork"$'\n'"d.show" | scutil 2>/dev/null || true)"
+        if [[ "$sc_out" =~ Stage[[:space:]]*:[[:space:]]*(Captive|Redirect) ]] || [[ "$sc_out" =~ WaitingOnUI[[:space:]]*:[[:space:]]*(TRUE|1) ]]; then
+          MON_CAPTIVE=1
+          [ -z "$MON_CAPTIVE_URL" ] && [ -n "$MON_GATEWAY" ] && MON_CAPTIVE_URL="http://${MON_GATEWAY}"
+        fi
+      fi
+      ;;
   esac
+  if [ "${MON_CAPTIVE:-0}" -eq 1 ]; then
+    MON_PUBLIC_OK=0
+  fi
 }
 
 # ── Rule evaluation ──────────────────────────────────────────────────────
@@ -961,15 +1131,15 @@ _mon_add_rule() {
 # back (see monitor_run), so clearing here does not leave the tiles blank for
 # up to MONITOR_SLOW_INTERVAL afterwards.
 _mon_clear_measurements() {
-  MON_GW_LOSS=""; MON_GW_RTT=""; MON_GW_JITTER=""
-  MON_INET_LOSS=""; MON_INET_LOSS_ALT=""; MON_INET_RTT=""; MON_INET_JITTER=""
+  MON_GW_LOSS=""; MON_GW_LAST_LOSS=""; MON_GW_RTT=""; MON_GW_JITTER=""
+  MON_INET_LOSS=""; MON_INET_LAST_LOSS=""; MON_INET_LOSS_ALT=""; MON_INET_LAST_LOSS_ALT=""; MON_INET_RTT=""; MON_INET_JITTER=""
   MON_WEB_OK=""
   MON_DNS_OK=""; MON_DNS_ALT_OK=""; MON_DNS_RESOLVER=""; MON_DNS_MS=""
   MON_DNS_LOCAL_FAIL=""; MON_DNS_LOCAL_BIND=""; MON_DNS_UDP_SOCKETS=""
   MON_DNS_UDP_HOLDERS=""; MON_DNS_UDP_TOP_SHARE_PCT=""; MON_DNS_TCP_DNS_OK=""
   MON_TCP_OK=""; MON_TCP_LINES=""
-  MON_WIFI_RSSI=""; MON_WIFI_NOISE=""; MON_WIFI_SNR=""; MON_WIFI_CHAN=""
-  MON_PUBLIC_OK=""; MON_CAPTIVE=""
+  MON_WIFI_RSSI=""; MON_WIFI_NOISE=""; MON_WIFI_SNR=""; MON_WIFI_CHAN=""; MON_WIFI_TX_RATE=""
+  MON_PUBLIC_OK=""; MON_CAPTIVE=""; MON_CAPTIVE_URL=""
   MON_PUB_IP=""; MON_PUB_ISP=""; MON_PUB_ASN=""
   MON_PUB_CITY=""; MON_PUB_CC=""; MON_PUB_CC_ISO=""
 }
@@ -1090,18 +1260,22 @@ _mon_rules() {
   MON_RULES=""
   # A rule can clear only when this cycle measured the inputs that decide it.
   # Link and VPN state are observed every cycle, even when traffic is not.
-  MON_CLEARABLE_RULES="N1 VPN-1 WF-1 WJ-1 DH-3 "
+  MON_CLEARABLE_RULES="N1 N1c VPN-1 WF-1 WJ-1 DH-3 "
   MON_SEVERITY="ok"
   MON_ICMP_FILTERED=0
   MON_MEASUREMENT_STATE="unknown"
 
   if [ "$MON_LINK_UP" -eq 0 ]; then
-    _mon_add_rule critical N1
+    if [ "$MON_OFFLINE_REASON" = "no-route" ] && { [ -n "$MON_LOCAL_IP" ] || [ -n "$MON_SSID" ]; }; then
+      _mon_add_rule critical N1c
+    else
+      _mon_add_rule critical N1
+    fi
     local down_duration=0
     [ "$MON_DOWN_SINCE_EPOCH" -gt 0 ] && down_duration=$(( EPOCHSECONDS - MON_DOWN_SINCE_EPOCH ))
     if [ "$MON_OFFLINE_REASON" = "wifi-off" ]; then
       _mon_add_rule critical WF-1
-    elif [ "$MON_OFFLINE_REASON" = "wifi-not-joined" ]; then
+    elif [ "$MON_OFFLINE_REASON" = "wifi-not-joined" ] && ! _mon_wired_drop; then
       if [ "$down_duration" -ge "$THRESH_WIFI_REJOIN_GRACE_S" ]; then
         _mon_add_rule critical WJ-1
       fi
@@ -1140,13 +1314,30 @@ _mon_rules() {
     MON_MEASUREMENT_STATE="measured"
   fi
 
+  # Check whether TCP reachability is fresh on this cycle. TCP is measured
+  # on the medium tier; on fast cycles it retains its previous value. Relying
+  # on a stale MON_TCP_OK=1 when gateway pings suddenly drop causes transient
+  # TCP-1 false alarms during interface handshakes and network drops.
+  local _mon_tcp_fresh=0
+  if [ -n "${MON_REFRESHED:-}" ]; then
+    case " $MON_REFRESHED " in
+      *" medium "*) _mon_tcp_fresh=1 ;;
+    esac
+  elif [ "${MON_MEDIUM_FRESH:-0}" -eq 1 ]; then
+    _mon_tcp_fresh=1
+  fi
+  local _mon_tcp_usable=0
+  if [ "$_mon_tcp_fresh" -eq 1 ] || [[ " ${MON_PREV_RULES:-} " == *" TCP-1 "* ]]; then
+    [ "${MON_TCP_OK:-0}" = "1" ] && _mon_tcp_usable=1
+  fi
+
   # Prefer the fast HTTPS reachability result when it has run. Fall back to
   # the slower public probe for compatibility with the first sample and with
   # older test/CLI inputs that do not provide MON_WEB_OK.
   local _mon_public_ok="${MON_WEB_OK:-$MON_PUBLIC_OK}"
   # A failed HTTPS probe does not prove the internet is down when other
   # public traffic succeeds. Match the full scan's outage interpretation.
-  if [ "${MON_TCP_OK:-0}" = "1" ] \
+  if [ "$_mon_tcp_usable" -eq 1 ] \
      || loss_below "$MON_INET_LOSS" "$THRESH_ICMP_TOTAL_LOSS_PCT" \
      || loss_below "$MON_INET_LOSS_ALT" "$THRESH_ICMP_TOTAL_LOSS_PCT"; then
     _mon_public_ok=1
@@ -1175,7 +1366,7 @@ _mon_rules() {
   local _mon_gw_filtered=0 _mon_gw_corroborated=0
   loss_corroborates_gateway "$MON_INET_LOSS" "$MON_INET_LOSS_ALT" \
     && _mon_gw_corroborated=1
-  if [ "${MON_TCP_OK:-0}" = "1" ] \
+  if [ "$_mon_tcp_usable" -eq 1 ] \
      && [ "$_mon_gw_corroborated" -eq 0 ] \
      && loss_at_least "$MON_GW_LOSS" "$THRESH_ICMP_FILTERED_LOSS_PCT"; then
     _mon_gw_filtered=1
@@ -1195,8 +1386,15 @@ _mon_rules() {
     # TCP-1 already described this link. Reset both streaks: filtered cycles
     # are not evidence toward a confirmed G3.
     MON_GW_LOSS_STREAK=0
-  elif loss_at_least "$MON_GW_LOSS" "$THRESH_GW_LOSS_CRIT_PCT"; then
+  elif [ "${MON_CAPTIVE:-}" = "1" ]; then
+    # CP-1 owns the portal case. Router loss on an unauthenticated captive
+    # network is an artifact of the portal firewalling/dropping packets or
+    # dropping ICMP to the gateway, not a failing home router.
     MON_GW_LOSS_STREAK=0
+  elif loss_at_least "$MON_GW_LOSS" "$THRESH_GW_LOSS_CRIT_PCT"; then
+    # Maintain warn confirmation across critical->warn recovery transitions
+    # so easing from G1/G2 into the G3 band does not flash a false-clean cycle.
+    MON_GW_LOSS_STREAK="$THRESH_MON_LOSS_CONFIRM_CYCLES"
     if [ -n "$MON_WIFI_RSSI" ] && is_numeric "$MON_WIFI_RSSI" && [ "$MON_WIFI_RSSI" -le "$THRESH_WIFI_RSSI_G1_DBM" ]; then
       _mon_add_rule critical G1
     else
@@ -1272,11 +1470,25 @@ _mon_rules() {
   fi
 
   if [ "${MON_CAPTIVE:-}" = "1" ]; then
-    _mon_add_rule warn CP-1
+    if [ "$_mon_public_ok" = "0" ]; then
+      _mon_add_rule critical CP-1
+    else
+      _mon_add_rule warn CP-1
+    fi
   fi
 
   if [ "$MON_VPN_ACTIVE" -eq 1 ]; then
     _mon_add_rule info VPN-1
+  fi
+
+  # W4 — Wi-Fi rate collapse: negotiated transmit rate collapsed despite strong RSSI.
+  # Evaluated identically to lib/diagnosis.sh against lib/thresholds.sh.
+  if [ "$MON_IFACE_TYPE" = "wifi" ] \
+     && [ -n "${MON_WIFI_TX_RATE:-}" ] && is_numeric "${MON_WIFI_TX_RATE:-}" \
+     && [ -n "${MON_WIFI_RSSI:-}" ] && is_numeric "${MON_WIFI_RSSI:-}" \
+     && [ "$MON_WIFI_RSSI" -ge "$THRESH_WIFI_COLLAPSE_MIN_RSSI" ] \
+     && [ "$MON_WIFI_TX_RATE" -lt "$THRESH_WIFI_TX_COLLAPSE_MBPS" ]; then
+    _mon_add_rule warn W4
   fi
 
   # TCP-1 is decided above the gateway loss rules, because it decides
@@ -1298,7 +1510,7 @@ _mon_rules() {
   if [ "$_mon_icmp_filtered" -eq 0 ] && loss_below "$MON_GW_LOSS" "$LOSS_WARN_PCT"; then
     if loss_at_least "$MON_INET_LOSS" "$LOSS_CRIT_PCT" \
        && loss_at_least "$MON_INET_LOSS_ALT" "$LOSS_CRIT_PCT"; then
-      MON_INET_LOSS_STREAK=0
+      MON_INET_LOSS_STREAK="$THRESH_MON_LOSS_CONFIRM_CYCLES"
       _mon_add_rule critical L1
     elif loss_at_least "$MON_INET_LOSS" "$LOSS_WARN_PCT" \
          || loss_at_least "$MON_INET_LOSS_ALT" "$LOSS_WARN_PCT"; then
@@ -1386,6 +1598,10 @@ _mon_rules() {
     *" medium "*) [ "$MON_BROWSER_CHECKED" -eq 1 ] \
                      && MON_CLEARABLE_RULES+="BR-1 " ;;
   esac
+  if [ "$MON_IFACE_TYPE" != "wifi" ] \
+     || { [ -n "${MON_WIFI_RSSI:-}" ] && [ -n "${MON_WIFI_TX_RATE:-}" ]; }; then
+    MON_CLEARABLE_RULES+="W4 "
+  fi
 
   # Preserve unresolved last-known rules in the public sample as well as
   # the private snapshot. Otherwise the GUI sees rules=[] and severity=ok
@@ -1396,7 +1612,13 @@ _mon_rules() {
     case " $MON_CLEARABLE_RULES " in *" $prior "*) continue ;; esac
     case "$prior" in
       N1|G1|G2|P1|P2|L1|SOCK-1) _mon_add_rule critical "$prior" ;;
-      G3|D1|CP-1|L2|BR-1|CONN-1|HOG-1) _mon_add_rule warn "$prior" ;;
+      G3|D1|CP-1|L2|BR-1|CONN-1|HOG-1|W4)
+        if [ "$prior" = "CP-1" ] && [ "$_mon_public_ok" = "0" ]; then
+          _mon_add_rule critical "$prior"
+        else
+          _mon_add_rule warn "$prior"
+        fi
+        ;;
       *) _mon_add_rule info "$prior" ;;
     esac
     unresolved=1
@@ -1693,7 +1915,7 @@ _mon_auto_reconnect() {
     MON_AR_RADIO_TOUCHED=1
   fi
 
-  if [ "$MON_OFFLINE_REASON" = "wifi-not-joined" ]; then
+  if [ "$MON_OFFLINE_REASON" = "wifi-not-joined" ] && ! _mon_wired_drop; then
     [ "$MON_AR_WJ_SINCE" -gt 0 ] || MON_AR_WJ_SINCE="$now"
   else
     MON_AR_WJ_SINCE=0
@@ -1732,7 +1954,14 @@ _mon_auto_reconnect() {
 # own inputs were measured; otherwise retain it for the next cycle that
 # can evaluate recovery. The VPN flag is observed independently of traffic.
 _mon_snapshot_prev() {
-  [ -n "$MON_PUB_IP" ]    && MON_PREV_PUB_IP="$MON_PUB_IP"
+  if [ -n "$MON_PUB_IP" ]; then
+    MON_PREV_PUB_IP="$MON_PUB_IP"
+    if [[ "$MON_PUB_IP" == *:* ]]; then
+      MON_PREV_PUB_IPV6="$MON_PUB_IP"
+    elif [[ "$MON_PUB_IP" == *.* ]]; then
+      MON_PREV_PUB_IPV4="$MON_PUB_IP"
+    fi
+  fi
   [ -n "$MON_PUB_CC" ]    && MON_PREV_PUB_CC="$MON_PUB_CC"
   [ -n "$MON_PUB_ISP" ]   && MON_PREV_PUB_ISP="$MON_PUB_ISP"
   [ -n "$MON_VPN_NAME" ]  && MON_PREV_VPN_NAME="$MON_VPN_NAME"
@@ -1751,6 +1980,9 @@ _mon_snapshot_prev() {
     esac
   done
   MON_PREV_RULES="$next_rules"
+  MON_PREV_NETWORK_LABEL="$MON_NETWORK_LABEL"
+  # Reported by the emit this follows, and only that one.
+  MON_LEFT_NETWORK=""; MON_LEFT_LABEL=""; MON_LEFT_RULES=""
   MON_HAVE_PREV=1
   return 0
 }
@@ -1787,15 +2019,21 @@ _mon_emit() {
   NETDIAG_MON_VPN_TYPE="$MON_VPN_TYPE" \
   NETDIAG_MON_VPN_NAME="$MON_VPN_NAME" \
   NETDIAG_MON_GW_LOSS="$MON_GW_LOSS" \
+  NETDIAG_MON_GW_LAST_LOSS="$MON_GW_LAST_LOSS" \
   NETDIAG_MON_GW_RTT="$MON_GW_RTT" \
   NETDIAG_MON_GW_JITTER="${MON_GW_JITTER:-}" \
   NETDIAG_MON_INET_LOSS="$MON_INET_LOSS" \
+  NETDIAG_MON_INET_LAST_LOSS="$MON_INET_LAST_LOSS" \
+  NETDIAG_MON_INET_LOSS_ALT="$MON_INET_LOSS_ALT" \
+  NETDIAG_MON_INET_LAST_LOSS_ALT="$MON_INET_LAST_LOSS_ALT" \
+  NETDIAG_MON_LOSS_CRIT_PCT="$LOSS_CRIT_PCT" \
   NETDIAG_MON_INET_RTT="$MON_INET_RTT" \
   NETDIAG_MON_INET_JITTER="${MON_INET_JITTER:-}" \
   NETDIAG_MON_WIFI_RSSI="$MON_WIFI_RSSI" \
   NETDIAG_MON_WIFI_NOISE="$MON_WIFI_NOISE" \
   NETDIAG_MON_WIFI_SNR="$MON_WIFI_SNR" \
   NETDIAG_MON_WIFI_CHAN="$MON_WIFI_CHAN" \
+  NETDIAG_MON_WIFI_TX_RATE="$MON_WIFI_TX_RATE" \
   NETDIAG_MON_DNS_OK="$MON_DNS_OK" \
   NETDIAG_MON_DNS_RESOLVER="$MON_DNS_RESOLVER" \
   NETDIAG_MON_DNS_MS="$MON_DNS_MS" \
@@ -1816,6 +2054,7 @@ _mon_emit() {
   NETDIAG_MON_PUB_CC="$MON_PUB_CC" \
   NETDIAG_MON_PUB_CC_ISO="$MON_PUB_CC_ISO" \
   NETDIAG_MON_CAPTIVE="$MON_CAPTIVE" \
+  NETDIAG_MON_CAPTIVE_URL="$MON_CAPTIVE_URL" \
   NETDIAG_MON_RULES="$MON_RULES" \
   NETDIAG_MON_HOG_REFRESHED="$MON_HOG_REFRESHED" \
   NETDIAG_MON_HOG_OBSERVED_AT="$MON_HOG_OBSERVED_AT" \
@@ -1837,6 +2076,8 @@ _mon_emit() {
   NETDIAG_MON_CADENCE_S="$1" \
   NETDIAG_MON_HAVE_PREV="$MON_HAVE_PREV" \
   NETDIAG_MON_PREV_PUB_IP="$MON_PREV_PUB_IP" \
+  NETDIAG_MON_PREV_PUB_IPV4="$MON_PREV_PUB_IPV4" \
+  NETDIAG_MON_PREV_PUB_IPV6="$MON_PREV_PUB_IPV6" \
   NETDIAG_MON_PREV_PUB_CC="$MON_PREV_PUB_CC" \
   NETDIAG_MON_PREV_PUB_ISP="$MON_PREV_PUB_ISP" \
   NETDIAG_MON_PREV_VPN_ACTIVE="$MON_PREV_VPN_ACTIVE" \
@@ -1845,9 +2086,12 @@ _mon_emit() {
   NETDIAG_MON_PREV_BSSID="$MON_PREV_BSSID" \
   NETDIAG_MON_PREV_INTERFACE="$MON_PREV_INTERFACE" \
   NETDIAG_MON_PREV_RULES="$MON_PREV_RULES" \
+  NETDIAG_MON_LEFT_NETWORK="$MON_LEFT_NETWORK" \
+  NETDIAG_MON_LEFT_LABEL="$MON_LEFT_LABEL" \
+  NETDIAG_MON_LEFT_RULES="$MON_LEFT_RULES" \
   NETDIAG_MON_OFFLINE_REASON="$MON_OFFLINE_REASON" \
   NETDIAG_MON_OFFLINE_DOWN_SINCE="$MON_DOWN_SINCE" \
-  NETDIAG_MON_OFFLINE_DOWN_DURATION_S="$(( MON_DOWN_SINCE_EPOCH > 0 ? now - MON_DOWN_SINCE_EPOCH : 0 ))" \
+  NETDIAG_MON_OFFLINE_DOWN_DURATION_S="$(( MON_DOWN_SINCE_EPOCH > 0 ? EPOCHSECONDS - MON_DOWN_SINCE_EPOCH : 0 ))" \
   NETDIAG_MON_OFFLINE_PRECURSOR="$MON_OFFLINE_PRECURSOR" \
   NETDIAG_MON_OFFLINE_LAST_NETWORK="$MON_LAST_NETWORK" \
   NETDIAG_MON_AUTO_RECONNECT_REASON="$MON_AR_REASON" \
@@ -1897,8 +2141,12 @@ _mon_gap_seconds() {
 # so a GUI sending SIGTERM would wait up to a full cadence for the process
 # to die; backgrounding it and waiting makes the trap fire immediately.
 _mon_sleep() {
+  # A refresh already requested ends the rest period now, and the flag is
+  # left set. Only the top of monitor_run's loop turns it into "every tier
+  # is due"; clearing it here, as this once did, consumed the request
+  # without acting on it, so a SIGALRM or SIGUSR2 that landed mid-probe
+  # produced a probe-less duplicate sample and no early refresh at all.
   if [ "$MON_REFRESH_REQUESTED" -eq 1 ]; then
-    MON_REFRESH_REQUESTED=0
     return 0
   fi
   # Redirected away from the stream: a background child inherits stdout, and
@@ -1960,6 +2208,7 @@ monitor_run() {
   # runs every tier anyway) never counts as a change.
   local seen_vpn_active="" seen_vpn_name="" seen_bssid="" vpn_changed roamed
   local dns_recheck_pending=0
+  local inet_crit_forced=0
   MON_EMIT_FAILED=0
   MON_BROWSER_DESYNC_COUNT=0
   _mon_carry_stage "${HOPWATCH_MONITOR_CARRY:-}" "$EPOCHSECONDS" "${HOPWATCH_MONITOR_LAST_NETWORK:-}"
@@ -2013,6 +2262,8 @@ monitor_run() {
         # observation: counters from before it are not evidence now.
         MON_AR_REASON=""; MON_AR_RULE=""; MON_AR_ATTEMPT=0; MON_AR_MAX=0
         _mon_auto_reconnect_reset
+        MON_CLEARABLE_RULES=""
+        MON_RULES="$MON_PREV_RULES"
         MON_SEQ=$((MON_SEQ + 1))
         _mon_emit "$MONITOR_FAST_INTERVAL" || { _mon_note_emit_failed; break; }
         _mon_snapshot_prev
@@ -2067,6 +2318,18 @@ monitor_run() {
         MON_GW_LOSS_STREAK=0 MON_INET_LOSS_STREAK=0
         _mon_conn_reset
         _mon_hog_reset
+        _mon_clear_measurements
+        # What was firing on the network being left is not carried into the
+        # new one, but it has to end somewhere: with no clear for the old
+        # network the journal reader kept each of those episodes open to the
+        # end of the file, and availability counted the days in between as
+        # one outage. Handed to the emit, which journals it against the old
+        # network and keeps it out of the stream's `changes`.
+        MON_LEFT_NETWORK="$prev_network_id_before"
+        MON_LEFT_LABEL="$MON_PREV_NETWORK_LABEL"
+        MON_LEFT_RULES="$MON_PREV_RULES"
+        MON_PREV_RULES=""
+        MON_PREV_PUB_IPV4="" MON_PREV_PUB_IPV6=""
         # Not on the first cycle: every network is "new" to a process that
         # has just started, and that would discard the carried-over attempt.
         [ -z "$prev_network_id_before" ] || _mon_auto_reconnect_reset
@@ -2117,6 +2380,7 @@ monitor_run() {
           MON_LAST_INET_LOSS_TIME="$now"
         fi
         _mon_note_last_network
+        MON_LAST_LINK_TYPE="$MON_IFACE_TYPE"
         MON_DOWN_SINCE=""
         MON_DOWN_SINCE_EPOCH=0
         MON_OFFLINE_PRECURSOR=""
@@ -2164,7 +2428,13 @@ monitor_run() {
          || [ "$link_restored" -eq 1 ] || [ "$vpn_changed" -eq 1 ]; then
         MON_REFRESHED+="slow "
         _mon_probe_public
-        next_slow=$((now + MONITOR_SLOW_INTERVAL))
+        if [ "${MON_PUBLIC_OK:-0}" -eq 1 ]; then
+          next_slow=$((now + MONITOR_SLOW_INTERVAL))
+        else
+          local retry_slow="$THRESH_MON_PUBLIC_RETRY_S"
+          [ "$MONITOR_SLOW_INTERVAL" -lt "$retry_slow" ] && retry_slow="$MONITOR_SLOW_INTERVAL"
+          next_slow=$((now + retry_slow))
+        fi
       fi
     fi
 
@@ -2192,21 +2462,40 @@ monitor_run() {
     if [ "$MON_LINK_UP" -eq 1 ] \
        && loss_at_least "$MON_INET_LOSS" "$LOSS_CRIT_PCT" \
        && loss_below "$MON_GW_LOSS" "$LOSS_WARN_PCT"; then
-      if ! printf '%s' "$MON_REFRESHED" | grep -qw medium; then
-        MON_REFRESHED+="medium "
-        _mon_probe_tcp
-        next_medium=$((now + MONITOR_MEDIUM_INTERVAL))
+      if [ "$inet_crit_forced" -eq 0 ]; then
+        inet_crit_forced=1
+        if ! printf '%s' "$MON_REFRESHED" | grep -qw medium; then
+          MON_REFRESHED+="medium "
+          _mon_probe_tcp
+          MON_MEDIUM_FRESH=1
+        fi
+        if ! printf '%s' "$MON_REFRESHED" | grep -qw slow; then
+          MON_REFRESHED+="slow "
+          _mon_probe_public
+          if [ "${MON_PUBLIC_OK:-0}" -eq 1 ]; then
+            next_slow=$((now + MONITOR_SLOW_INTERVAL))
+          else
+            local retry_slow="$THRESH_MON_PUBLIC_RETRY_S"
+            [ "$MONITOR_SLOW_INTERVAL" -lt "$retry_slow" ] && retry_slow="$MONITOR_SLOW_INTERVAL"
+            next_slow=$((now + retry_slow))
+          fi
+        fi
       fi
-      if ! printf '%s' "$MON_REFRESHED" | grep -qw slow; then
-        MON_REFRESHED+="slow "
-        _mon_probe_public
-        next_slow=$((now + MONITOR_SLOW_INTERVAL))
-      fi
+    else
+      inet_crit_forced=0
     fi
 
     _mon_probe_hog
     _mon_rules
-    _mon_auto_reconnect "$now"
+    # Only a cycle that probed the link decides anything: _mon_auto_reconnect
+    # counts consecutive samples, and an iteration that measured nothing is
+    # not a sample. It still clears the verdict, so a stale attempt is never
+    # re-emitted.
+    if [[ "$MON_REFRESHED" == *"fast "* ]]; then
+      _mon_auto_reconnect "$now"
+    else
+      MON_AR_REASON=""; MON_AR_RULE=""; MON_AR_ATTEMPT=0; MON_AR_MAX=0
+    fi
     # A failure still waiting for its confirmation is re-probed next cycle
     # rather than after the rest of the 60 s medium interval.
     if [ "$MON_CONN_PENDING" -eq 1 ]; then next_medium=0; fi

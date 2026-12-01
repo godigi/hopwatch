@@ -51,8 +51,10 @@ struct AlertStageCard: View {
                     .controlSize(.small)
                     .padding(.vertical, 2)
             } else if isCaptivePortal {
-                Button("Open Login Page") {
-                    if let url = URL(string: "http://captive.apple.com/hotspot-detect.html") {
+                Button("Open Sign-In Page") {
+                    if let onAction {
+                        onAction()
+                    } else if let url = URL(string: "http://captive.apple.com/hotspot-detect.html") {
                         NSWorkspace.shared.open(url)
                     }
                 }
@@ -314,6 +316,7 @@ struct ActivityRow: View {
 
     private var tagText: String? {
         if entry.kind == "rule-cleared" { return "Resolved" }
+        if entry.kind == "gap" { return "Sleep" }
         if let sev = severity {
             switch sev {
             case "warn", "warning": return "Warning"
@@ -340,7 +343,7 @@ struct ActivityRow: View {
                     Text(entry.displaySummary)
                         .font(.callout.weight(.medium))
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .truncationMode(entry.displaySummary.contains(" → ") || entry.kind.hasSuffix("-changed") ? .middle : .tail)
 
                     if let tag = tagText {
                         Text(tag)
@@ -395,6 +398,8 @@ enum EventStyle {
             return "exclamationmark.triangle.fill"
         case "rule-cleared":
             return "checkmark.circle.fill"
+        case "gap":
+            return "moon.fill"
         default:
             return "circle.fill"
         }
@@ -519,6 +524,7 @@ struct MenuStatusHeroView: View {
     let headline: String
     let subtitle: String
     var isChecking: Bool = false
+    var backgroundActivityText: String? = nil
     var actionTitle: String? = nil
     var onAction: (() -> Void)? = nil
     var secondaryActionTitle: String? = nil
@@ -555,6 +561,17 @@ struct MenuStatusHeroView: View {
                     .foregroundStyle(Theme.ColorToken.muted)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if let backgroundActivityText {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(backgroundActivityText)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Theme.ColorToken.blue)
+                    }
+                    .padding(.top, 2)
+                }
 
                 if actionTitle != nil || secondaryActionTitle != nil {
                     HStack(spacing: 8) {
@@ -627,6 +644,7 @@ struct ConnectionRouteView: View {
 
     let vpnActive: Bool
     var vpnKnown: Bool = true
+    var vpnUnknownText: String = "VPN checking…"
     let vpnName: String?
     let vpnFreshness: String
 
@@ -648,7 +666,163 @@ struct ConnectionRouteView: View {
             .padding(.bottom, 6)
 
             // 3-Hop Route
-            ZStack(alignment: .top) {
+            HStack(alignment: .top, spacing: 0) {
+                // Hop 1: This Mac
+                VStack(spacing: 4) {
+                    VStack(spacing: 2) {
+                        Text(wifiReadingLabel)
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                        HStack(spacing: 4) {
+                            if wifiWarning {
+                                Image(systemName: "wifi.exclamationmark")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(Theme.ColorToken.amber)
+                            } else if wifiReadingLabel.contains("Wi-Fi") && wifiReadingValue != "—" {
+                                Image(systemName: "wifi")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(wifiReadingTint)
+                            }
+                            Text(wifiReadingValue)
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(wifiReadingTint)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                    }
+                    .frame(height: 52)
+
+                    hopNode(
+                        icon: macIcon,
+                        isWarning: !macStatusGood,
+                        statusGood: macStatusGood,
+                        flag: nil,
+                        state: linkDown ? .down : (!macStatusGood && !wifiWarning ? .unknown : .normal)
+                    )
+
+                    Text("This Mac")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.ColorToken.ink)
+                        .padding(.top, 6)
+
+                    Text(macDetail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.ColorToken.muted)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity)
+
+                // Hop 2: Router
+                VStack(spacing: 4) {
+                    VStack(spacing: 2) {
+                        Text("Router ping")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                        pingReadingText(routerPingValue, tint: routerPingTint)
+                    }
+                    .frame(height: 52)
+
+                    hopNode(
+                        icon: "network",
+                        isWarning: routerWarn,
+                        statusGood: routerStatusGood,
+                        flag: nil,
+                        state: linkDown || (!routerStatusGood && !routerWarn) ? .unknown : .normal
+                    )
+
+                    Text("Router")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.ColorToken.ink)
+                        .padding(.top, 6)
+
+                    if routerAdminAvailable, let routerAdminURL {
+                        Button {
+                            NSWorkspace.shared.open(routerAdminURL)
+                        } label: {
+                            HStack(spacing: 2) {
+                                Text(routerDetail)
+                                    .underline()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 8))
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open router admin page (\(routerAdminURL.absoluteString))")
+                    } else {
+                        Text(routerDetail)
+                            .font(.system(size: 10))
+                            .foregroundStyle(routerWarn ? Theme.ColorToken.amber : Theme.ColorToken.muted)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                // Hop 3: Internet
+                VStack(spacing: 4) {
+                    VStack(spacing: 2) {
+                        Text("Internet ping")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                        pingReadingText(internetPingValue, tint: internetPingTint)
+                    }
+                    .frame(height: 52)
+
+                    let isUnknown = linkDown || (!internetStatusGood && !internetWarn)
+                    hopNode(
+                        icon: "globe",
+                        isWarning: internetWarn,
+                        statusGood: internetStatusGood,
+                        flag: isUnknown ? nil : countryFlag,
+                        state: isUnknown ? .unknown : .normal
+                    )
+
+                    Text("Internet")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.ColorToken.ink)
+                        .padding(.top, 6)
+
+                    if internetWarn {
+                        Text(internetDetail)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.ColorToken.amber)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let countryName, !countryName.isEmpty {
+                            Text(countryName)
+                                .font(.system(size: 8))
+                                .foregroundStyle(Theme.ColorToken.muted)
+                                .lineLimit(1)
+                        }
+                    } else if isUnknown {
+                        Text(internetDetail)
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                            .lineLimit(1)
+                    } else {
+                        if let countryName, !countryName.isEmpty {
+                            Text(countryName)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.ColorToken.ink)
+                                .lineLimit(1)
+                            Text("Public IP country")
+                                .font(.system(size: 8))
+                                .foregroundStyle(Theme.ColorToken.muted)
+                        } else {
+                            Text(internetDetail)
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.ColorToken.muted)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .background(alignment: .top) {
                 // Connecting dashed lines and labels
                 GeometryReader { geo in
                     let w = geo.size.width
@@ -688,149 +862,6 @@ struct ConnectionRouteView: View {
                         .font(.system(size: 9, weight: .medium))
                         .foregroundStyle(Theme.ColorToken.muted)
                         .position(x: (x2 + x3) / 2.0, y: lineY + 12)
-                }
-
-                HStack(alignment: .top, spacing: 0) {
-                    // Hop 1: This Mac
-                    VStack(spacing: 4) {
-                        VStack(spacing: 2) {
-                            Text(wifiReadingLabel)
-                                .font(.system(size: 10))
-                                .foregroundStyle(Theme.ColorToken.muted)
-                            HStack(spacing: 4) {
-                                if wifiWarning {
-                                    Image(systemName: "wifi.exclamationmark")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(Theme.ColorToken.amber)
-                                }
-                                Text(wifiReadingValue)
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(wifiReadingTint)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                            }
-                        }
-                        .frame(height: 52)
-
-                        hopNode(
-                            icon: macIcon,
-                            isWarning: !macStatusGood,
-                            statusGood: macStatusGood,
-                            flag: nil,
-                            state: linkDown ? .down : (!macStatusGood && !wifiWarning ? .unknown : .normal)
-                        )
-
-                        Text("This Mac")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.ColorToken.ink)
-                            .padding(.top, 6)
-
-                        Text(macDetail)
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.ColorToken.muted)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-
-                    // Hop 2: Router
-                    VStack(spacing: 4) {
-                        VStack(spacing: 2) {
-                            Text("Router ping")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Theme.ColorToken.muted)
-                            pingReadingText(routerPingValue, tint: routerPingTint)
-                        }
-                        .frame(height: 52)
-
-                        hopNode(
-                            icon: "network",
-                            isWarning: routerWarn,
-                            statusGood: routerStatusGood,
-                            flag: nil,
-                            state: linkDown || (!routerStatusGood && !routerWarn) ? .unknown : .normal
-                        )
-
-                        Text("Router")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.ColorToken.ink)
-                            .padding(.top, 6)
-
-                        if routerAdminAvailable, let routerAdminURL {
-                            Button {
-                                NSWorkspace.shared.open(routerAdminURL)
-                            } label: {
-                                HStack(spacing: 2) {
-                                    Text(routerDetail)
-                                        .underline()
-                                    Image(systemName: "arrow.up.right")
-                                        .font(.system(size: 8))
-                                }
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(Color.accentColor)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Open router admin page (\(routerAdminURL.absoluteString))")
-                        } else {
-                            Text(routerDetail)
-                                .font(.system(size: 10))
-                                .foregroundStyle(routerWarn ? Theme.ColorToken.amber : Theme.ColorToken.muted)
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-
-                    // Hop 3: Internet
-                    VStack(spacing: 4) {
-                        VStack(spacing: 2) {
-                            Text("Internet ping")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Theme.ColorToken.muted)
-                            pingReadingText(internetPingValue, tint: internetPingTint)
-                        }
-                        .frame(height: 52)
-
-                        hopNode(
-                            icon: "globe",
-                            isWarning: internetWarn,
-                            statusGood: internetStatusGood,
-                            flag: linkDown ? nil : countryFlag,
-                            state: linkDown || (!internetStatusGood && !internetWarn) ? .unknown : .normal
-                        )
-
-                        Text("Internet")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.ColorToken.ink)
-                            .padding(.top, 6)
-
-                        if internetWarn {
-                            Text(internetDetail)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(Theme.ColorToken.amber)
-                                .lineLimit(1)
-                            if let countryName, !countryName.isEmpty {
-                                Text(countryName)
-                                    .font(.system(size: 8))
-                                    .foregroundStyle(Theme.ColorToken.muted)
-                                    .lineLimit(1)
-                            }
-                        } else {
-                            if let countryName, !countryName.isEmpty {
-                                Text(countryName)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(Theme.ColorToken.ink)
-                                    .lineLimit(1)
-                                Text("Public IP country")
-                                    .font(.system(size: 8))
-                                    .foregroundStyle(Theme.ColorToken.muted)
-                            } else {
-                                Text(internetDetail)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(Theme.ColorToken.muted)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
                 }
             }
 
@@ -880,7 +911,7 @@ struct ConnectionRouteView: View {
                                 .foregroundStyle(Theme.ColorToken.muted)
                         }
                     } else {
-                        Text(vpnKnown ? "VPN off" : "VPN checking…")
+                        Text(vpnKnown ? "VPN off" : vpnUnknownText)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Theme.ColorToken.muted)
                     }
@@ -905,16 +936,21 @@ struct ConnectionRouteView: View {
     }
 
     private func pingReadingText(_ value: String, tint: Color) -> some View {
-        let parts = value.split(separator: " ")
-        return HStack(alignment: .firstTextBaseline, spacing: 2) {
-            Text(parts.first.map(String.init) ?? value)
-                .font(.system(size: 22, weight: .bold))
-                .kerning(-0.5)
-                .foregroundStyle(tint)
-            if parts.count > 1 {
-                Text(parts.dropFirst().joined(separator: " "))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.ColorToken.muted)
+        Group {
+            if value.hasSuffix(" ms"), let unitRange = value.range(of: " ms", options: .backwards) {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(value[..<unitRange.lowerBound])
+                        .font(.system(size: 22, weight: .bold))
+                        .kerning(-0.5)
+                        .foregroundStyle(tint)
+                    Text("ms")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.ColorToken.muted)
+                }
+            } else {
+                Text(value)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(tint)
             }
         }
         .lineLimit(1)
@@ -1061,14 +1097,16 @@ struct ExperienceGridView: View {
             Text(status.label)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(status.tint)
-                .lineLimit(1)
+                .lineLimit(2)
                 .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: false, vertical: true)
 
             if let metric = status.metric {
                 Text(metric)
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(Theme.ColorToken.muted)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
         }
         .help(status.helpText ?? "\(title): \(status.label)")
@@ -1079,38 +1117,114 @@ struct MenuSpeedView: View {
     let downMbps: String
     let upMbps: String
     let meta: String
+    var isScanning: Bool = false
+    var isSpeedTesting: Bool = false
+    var speedProgress: ScanProgress.Speed? = nil
+    var onRunSpeedTest: (() -> Void)? = nil
+    var onCancelSpeedTest: (() -> Void)? = nil
+
+    @State private var isHovering = false
 
     var body: some View {
         HStack(alignment: .center) {
-            HStack(spacing: 16) {
-                HStack(spacing: 3) {
-                    Text("↓ \(downMbps)")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.ColorToken.ink)
-                    Text("Mbps")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.ColorToken.muted)
-                }
-                HStack(spacing: 3) {
-                    Text("↑ \(upMbps)")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.ColorToken.ink)
-                    Text("Mbps")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.ColorToken.muted)
-                }
-            }
+            if isSpeedTesting {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
 
-            Spacer()
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(speedProgress?.directionSymbol.map { "\($0) " } ?? "")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(Theme.ColorToken.blue)
+                            Text(speedProgress?.stage.isEmpty == false ? PhaseLabel.humanised(speedProgress!.stage) : "Testing speed…")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.ColorToken.ink)
+                            if let mbps = speedProgress?.mbps {
+                                Text(String(format: "%.1f Mbps", mbps))
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(Theme.ColorToken.blue)
+                            }
+                        }
+                        Text("Measuring throughput…")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                    }
 
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("Last speed test")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.ColorToken.muted)
-                Text(meta)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Theme.ColorToken.ink)
-                    .lineLimit(1)
+                    Spacer()
+
+                    if let onCancelSpeedTest {
+                        Button("Cancel", action: onCancelSpeedTest)
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.ColorToken.nodeBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.ColorToken.line, lineWidth: 1))
+                    }
+                }
+            } else {
+                HStack(spacing: 16) {
+                    HStack(spacing: 3) {
+                        Text("↓ \(downMbps)")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.ColorToken.ink)
+                        Text("Mbps")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                    }
+                    HStack(spacing: 3) {
+                        Text("↑ \(upMbps)")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.ColorToken.ink)
+                        Text("Mbps")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                    }
+                }
+
+                Spacer()
+
+                HStack(spacing: 8) {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("Last speed test")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                        Text(meta)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Theme.ColorToken.ink)
+                            .lineLimit(1)
+                    }
+
+                    if let onRunSpeedTest {
+                        Button {
+                            onRunSpeedTest()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "gauge.with.needle")
+                                    .font(.system(size: 9, weight: .semibold))
+                                Text("Test")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(isHovering ? Theme.ColorToken.blueWash : Theme.ColorToken.nodeBackground)
+                            .foregroundStyle(isHovering ? Theme.ColorToken.blue : Theme.ColorToken.ink)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5)
+                                    .strokeBorder(isHovering ? Theme.ColorToken.blue.opacity(0.4) : Theme.ColorToken.line, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isScanning)
+                        .opacity(isScanning ? 0.5 : 1.0)
+                        .onHover { isHovering = $0 }
+                        .help("Run focused download & upload speed test")
+                    }
+                }
             }
         }
         .padding(.vertical, 10)
@@ -1124,8 +1238,13 @@ struct MenuSpeedView: View {
 }
 
 struct MenuActivitySnippetView: View {
+    @Environment(HopwatchCoordinator.self) private var coordinator
     let event: ActivityEntry?
     let onOpenActivity: () -> Void
+
+    private func severity(for entry: ActivityEntry) -> String? {
+        entry.ruleID.flatMap { coordinator.rulesCatalog.catalog?[$0]?.severity }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1146,7 +1265,7 @@ struct MenuActivitySnippetView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(EventStyle.tint(for: event.kind))
+                            .fill(EventStyle.tint(for: event.kind, severity: severity(for: event)))
                             .frame(width: 7, height: 7)
                         Text(event.displaySummary)
                             .font(.system(size: 11, weight: .semibold))
@@ -1261,7 +1380,7 @@ struct MenuFooterView: View {
             HStack(spacing: 5) {
                 Image(systemName: isWiFi ? "wifi" : "cable.connector")
                     .font(.system(size: 11))
-                Text(networkName ?? (linkDown ? "DISCONNECTED" : (isWiFi ? "Wi-Fi network" : "Ethernet")))
+                Text(networkName ?? (linkDown ? "Disconnected" : (isWiFi ? "Wi-Fi network" : "Ethernet")))
                     .font(.system(size: 10, weight: .semibold))
                     .lineLimit(1)
             }
