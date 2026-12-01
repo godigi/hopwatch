@@ -25,10 +25,11 @@ name: release
 #
 # There are two ways in. A tag pushed from a maintainer's machine
 # (.githooks/pre-push) triggers `on: push: tags`. A tag pushed by
-# auto-version.yml does NOT, because events created with the default
-# GITHUB_TOKEN never start workflows; v1.15.1, v1.16.0 and v1.16.1 were
-# tagged that way and silently skipped. auto-version.yml therefore calls
-# `workflow_dispatch` below, which GITHUB_TOKEN is allowed to do. Both paths
+# auto-version.yml does NOT: it pushes with the release deploy key, and its
+# release commit carries GitHub's skip marker so the push starts nothing
+# (with GITHUB_TOKEN, which it used before, no event starts a workflow;
+# v1.15.1, v1.16.0 and v1.16.1 were tagged that way and silently skipped).
+# auto-version.yml therefore calls `workflow_dispatch` below. Both paths
 # run the same job, so everything it checks and builds is the same either way.
 
 on:
@@ -51,6 +52,13 @@ on:
 
 permissions:
   contents: write
+
+# One run per tag. If a tag ever arrives both ways (its push and
+# auto-version's dispatch), the second waits and then updates the Release
+# the first created, instead of racing it to `gh release create`.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   release:

@@ -1,0 +1,27 @@
+# HIGH paths only: a change here needs @godigi's review. Last match wins; no default owner.
+# Release-bumped files (bin/hopwatch, Casks/, CHANGELOG.md, CITATION.cff, VerifyMode.swift, sample-output.json) stay unowned.
+
+# CI and release: workflows, this file, scripts/ (CI runs bump.py there with the release deploy key; run with python3 -I), the local release hook
+/.github/                                                        @godigi
+/scripts/                                                        @godigi
+/.githooks/                                                      @godigi
+
+# Distribution: the one-line installers users pipe into a shell
+/install.sh                                                      @godigi
+/install-app.sh                                                  @godigi
+
+# Changing the Mac: repairs (admin password, quit/restart, Wi-Fi reconnect) and the sudo opt-in guard test
+/lib/repairs.sh                                                  @godigi
+/helpers/repair_emit.py                                          @godigi
+/gui/Sources/HopwatchGUI/Services/HopwatchCoordinator+Repairs.swift @godigi
+/tests/test_sudo_optin.bats                                      @godigi
+
+# Personal data leaving the machine: share redaction, crash reporting, permission (consent) wording
+/helpers/share.py                                                @godigi
+/gui/Sources/HopwatchGUI/Services/CrashReporter.swift            @godigi
+/gui/Resources/Info.plist                                        @godigi
+
+# Legal, and the owner's non-negotiables
+/LICENSE                                                         @godigi
+/CLAUDE.md                                                       @godigi
+/AGENTS.md                                                       @godigi

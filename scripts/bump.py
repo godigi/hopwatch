@@ -109,6 +109,27 @@ def calculate_next_version(current: str, bump_type: str) -> str:
         raise ValueError(f"Unknown bump type: {bump_type}")
 
 
+# The CI release commit is pushed to main with a deploy key (auto-version.yml),
+# and unlike a GITHUB_TOKEN push that starts workflows: CI on main, and
+# release.yml on the tag, which auto-version.yml already dispatches. GitHub's
+# skip marker in the commit message suppresses push-triggered runs. It goes in
+# the BODY: the subject stays exactly "chore(release): bump version to X.Y.Z",
+# which auto-version.yml's `if:`, .githooks/pre-push and this file's own
+# commit scan all match on. A local release (no --ci) carries no marker.
+CI_SKIP_MARKER = "[skip ci]"
+
+
+def release_commit_message(version: str, ci: bool = False) -> str:
+    subject = f"chore(release): bump version to {version}"
+    if not ci:
+        return subject
+    return (
+        f"{subject}\n\n"
+        "Pushed by auto-version.yml with the release deploy key; release.yml is\n"
+        f"dispatched explicitly, so push-triggered workflows are skipped.\n\n{CI_SKIP_MARKER}"
+    )
+
+
 def update_file(path: str, pattern: str, replacement: str, dry_run: bool = False) -> None:
     with open(path, "r", encoding="utf-8") as f:
         content = f.read()
@@ -334,9 +355,9 @@ def main() -> int:
             files_to_add.append("CITATION.cff")
 
         run_cmd(["git", "add"] + files_to_add)
-        commit_msg = f"chore(release): bump version to {next_version}"
+        commit_msg = release_commit_message(next_version, ci=args.ci)
         run_cmd(["git", "commit", "-m", commit_msg])
-        print(f"Created release commit: {commit_msg}")
+        print(f"Created release commit: {commit_msg.splitlines()[0]}")
 
         if not args.no_tag:
             tag_name = f"v{next_version}"
