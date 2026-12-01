@@ -76,7 +76,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           # --ci puts the skip marker in the release commit's body.
-          python3 scripts/bump.py --ci
+          python3 -I scripts/bump.py --ci
 
       - name: Push Version Bump and Tag, then start the Release
         env:

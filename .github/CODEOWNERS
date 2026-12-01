@@ -1,9 +1,9 @@
 # HIGH paths only: a change here needs @godigi's review. Last match wins; no default owner.
 # Release-bumped files (bin/hopwatch, Casks/, CHANGELOG.md, CITATION.cff, VerifyMode.swift, sample-output.json) stay unowned.
 
-# CI and release: workflows, this file, the bump tool CI runs with the release deploy key, the local release hook
+# CI and release: workflows, this file, scripts/ (CI runs bump.py there with the release deploy key; run with python3 -I), the local release hook
 /.github/                                                        @godigi
-/scripts/bump.py                                                 @godigi
+/scripts/                                                        @godigi
 /.githooks/                                                      @godigi
 
 # Distribution: the one-line installers users pipe into a shell
