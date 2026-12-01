@@ -28,8 +28,9 @@ name: auto-version
 
 on:
   push:
+    # Branches only: a push event with a `branches` filter and no `tags`
+    # filter never fires for a tag push, so no tags-ignore is needed.
     branches: [main]
-    tags-ignore: ["v*"]
 
 # One bump at a time. Two merges in quick succession would otherwise both
 # compute the next version from the same tag. Queued, not cancelled: a run
@@ -43,7 +44,12 @@ concurrency:
 
 jobs:
   auto-bump:
-    runs-on: macos-latest
+    # Linux on purpose: this job holds the release deploy key and runs
+    # scripts/bump.py. CODEOWNERS matches paths case-sensitively, and macOS
+    # checks out onto a case-insensitive filesystem, where an unowned
+    # `scripts/Bump.py` could overwrite the owned script before it runs with
+    # the key. bump.py needs only python and git, so ubuntu loses nothing.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     if: "!startsWith(github.event.head_commit.message, 'chore(release):')"
     # Holds RELEASE_DEPLOY_KEY; its branch policy admits main only. This job
@@ -54,6 +60,17 @@ jobs:
       # To dispatch release.yml after the tag is pushed (see the header).
       actions: write
     steps:
+      # Without the key checkout would silently fall back to GITHUB_TOKEN
+      # over HTTPS and only fail later at the ruleset-protected push.
+      - name: Require the release deploy key
+        env:
+          RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+        run: |
+          if [ -z "$RELEASE_DEPLOY_KEY" ]; then
+            echo "::error::RELEASE_DEPLOY_KEY is empty: set it in the 'release' environment"
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           # The tip of main, not the SHA that triggered this run. Serialised
@@ -72,7 +89,11 @@ jobs:
           python-version: "3.x"
 
       - name: Auto-Bump Version
+        id: bump
         run: |
+          # Remember where main was, so a run that finds nothing to bump
+          # cannot mistake an earlier run's tag at HEAD for its own.
+          echo "before=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           # --ci puts the skip marker in the release commit's body.
@@ -80,12 +101,16 @@ jobs:
 
       - name: Push Version Bump and Tag, then start the Release
         env:
+          BEFORE: ${{ steps.bump.outputs.before }}
           # For the `gh workflow run` dispatch only; the push uses the key.
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # Only push if bump created a new commit/tag
-          head_tag="$(git tag --points-at HEAD 2>/dev/null || true)"
+          # Only push if this run's bump created a new commit/tag
+          head_tag=""
+          if [ "$(git rev-parse HEAD)" != "$BEFORE" ]; then
+            head_tag="$(git tag --points-at HEAD 2>/dev/null || true)"
+          fi
           if [ -n "$head_tag" ]; then
             echo "Pushing release commit and tag: $head_tag"
             # Atomic and by explicit name: if main moved and the push is
