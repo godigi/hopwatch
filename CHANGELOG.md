@@ -8,6 +8,9 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
 
 ## [Unreleased]
 
+### Changed
+- CI: the shellcheck job's time limit now includes the wait for a build server slot (45 to 90 minutes).
+
 ## [1.24.2] - 2026-12-01
 
 ### Changes
