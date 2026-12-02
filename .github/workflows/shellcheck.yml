@@ -15,7 +15,8 @@ on:
 jobs:
   shellcheck:
     runs-on: self-hosted
-    timeout-minutes: 45
+    # The limit includes the prod1 CI slot wait (up to 45 min).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Run shellcheck
