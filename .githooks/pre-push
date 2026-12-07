@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# .githooks/pre-push — Automatically bumps version and tags if unreleased commits exist
+# .githooks/pre-push — Local safety hook for direct pushes to main.
+# Note: on godigi/hopwatch, `main` is protected by a GitHub ruleset requiring
+# reviewed PRs, and `.github/workflows/auto-version.yml` handles version bumps
+# automatically upon PR merge. This hook stays as an opt-in safeguard only when
+# pushing directly to an unprotected fork/mirror (set HOPWATCH_LOCAL_BUMP=1).
 set -euo pipefail
 
-if [ "${HOPWATCH_NO_BUMP:-0}" = "1" ] || [ "${NETDIAG_NO_BUMP:-0}" = "1" ]; then
+if [ "${HOPWATCH_LOCAL_BUMP:-0}" != "1" ] || [ "${HOPWATCH_NO_BUMP:-0}" = "1" ] || [ "${NETDIAG_NO_BUMP:-0}" = "1" ]; then
     exit 0
 fi
 

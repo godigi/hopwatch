@@ -14,9 +14,9 @@ brew install shellcheck bats-core jq bash
 Both of these run in CI, so it's cheaper to run them locally first:
 
 ```sh
-shellcheck bin/hopwatch install.sh lib/*.sh   # must be clean at default severity
-bats tests/                                  # must be green
-make test-gui                                # GUI tests must pass
+make lint          # shellcheck across all tracked .sh files + bin/hopwatch, plus Python syntax check
+bats tests/        # must be green
+make test-gui      # GUI tests must pass
 ```
 
 `# shellcheck disable=...` is allowed only with a comment saying why the
@@ -73,26 +73,12 @@ from `CHANGELOG.md`, so the notes and the file cannot disagree. Never write
 release notes by hand in the GitHub UI — the workflow overwrites them from
 the CHANGELOG on the next run.
 
-1. **Automated release helper (`make ship`).** When `## [Unreleased]` is
-   ready to ship on `main`, run `make ship` (or `make ship-all` to run both
-   CLI and GUI test suites). It verifies the tests, runs
-   `python3 scripts/bump.py` (which inspects commits/notes or `--type` to
-   pick the SemVer bump, updates `bin/hopwatch`, `Casks/hopwatch.rb`,
-   `CITATION.cff`, `gui/Sources/HopwatchGUI/VerifyMode.swift`, and
-   `examples/sample-output.json`, rolls `## [Unreleased]` into
-   `## [X.Y.Z] - YYYY-MM-DD`, updates the footer link refs, commits
-   `chore(release): bump version to X.Y.Z`, and creates an annotated tag
-   `vX.Y.Z`), pushes to `origin/main` with tags, and installs the updated app.
-2. **Manual / step-by-step release:**
-   - Run `python3 scripts/bump.py --type patch|minor|major` (or `--version X.Y.Z`),
-     or roll `## [Unreleased]` in `CHANGELOG.md` and bump `HOPWATCH_VERSION` in
-     `bin/hopwatch` cleanly together.
-   - Run `bats tests/` and `make test-gui` — `tests/test_changelog.bats`
-     checks CHANGELOG structure and version consistency.
-   - Tag annotated (`git tag -a vX.Y.Z -m "vX.Y.Z — summary"`) and push
-     `git push origin main --follow-tags`. (`.github/workflows/auto-version.yml`
-     can also auto-bump commits pushed directly to `main`, and `.githooks/pre-push`
-     safeguards local pushes when enabled via `git config core.hooksPath .githooks`.)
+1. **Standard PR-based release (recommended):**
+   - `main` is protected by a GitHub ruleset requiring reviewed PRs and passing CI (`bats`, `shellcheck`, `gui`, `review`).
+   - Add human-readable entries under `## [Unreleased]` in `CHANGELOG.md`, run `make lint && make test`, and open a pull request against `main`.
+   - When the PR is merged, `.github/workflows/auto-version.yml` automatically runs `python3 -I scripts/bump.py --ci` (using the `release` environment's deploy key), bumps versions across `bin/hopwatch`, `Casks/hopwatch.rb`, `CITATION.cff`, `gui/Sources/HopwatchGUI/VerifyMode.swift`, and `examples/sample-output.json`, rolls `CHANGELOG.md`, pushes the annotated `vX.Y.Z` tag, and dispatches `.github/workflows/release.yml` to build, checksum (`SHA256SUMS.txt`), and publish the GitHub Release.
+2. **Local verification & app rebuild:**
+   - Run `make ship-all` (or `make lint && make test && make install-gui`) to verify all suites and rebuild `/Applications/Hopwatch.app` before merging.
 3. **Check the release workflow went green.** `.github/workflows/release.yml`
    verifies the tag, CLI version, and CHANGELOG agree, then publishes or
    updates the Release. If it fails, fix forward and re-run it from the
@@ -119,8 +105,11 @@ belongs in the parallel batch.
 
 macOS 14+ only for now. Checks should prefer macOS built-ins; Homebrew
 tools (`mtr`, `gping`, `speedtest`, `jq`) may be used but must degrade to
-a skip with a hint when missing, never a hard failure. Hopwatch is
-read-only: it must never change routing, DNS, WiFi, or ARP state.
+a skip with a hint when missing, never a hard failure. Monitoring and
+diagnosis are strictly read-only — they never change routing, DNS, WiFi,
+or ARP state. The only state-changing surface is the explicit, opt-in
+`--repair` tier (and the off-by-default automatic Wi-Fi reconnect setting
+documented in `CLAUDE.md`).
 
 By contributing you agree your work is licensed under the [MIT
 License](./LICENSE).

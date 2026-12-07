@@ -50,7 +50,7 @@ Grown from a ~300-line bash starter into a modular `lib/*.sh` CLI with 14 diagno
   a 2-second investigation burst the instant severity turns bad, and
   triggers its own non-saturating scan. The quick depth is reached from
   `ArrivalPolicy` (a metered or unhealthy link on arrival) and from an
-  alert, never from a control. `netdiag --quick` remains ordinary CLI
+  alert, never from a control. `hopwatch --quick` remains ordinary CLI
   surface; this rule is about the app.
 
   Two further rules follow, and both are load-bearing:
@@ -71,21 +71,22 @@ Grown from a ~300-line bash starter into a modular `lib/*.sh` CLI with 14 diagno
 ## CLI surface
 
 ```
-netdiag [TARGET] [--quick] [--quiet] [--json] [--expert] [--redact]
-        [--gping] [--no-gping] [--no-bufferbloat]
-        [--speed] [--no-speed] [--mtu-only] [--wifi-only] [--speed-only]
-        [--progress] [--allow-sudo]
-        [--baseline] [--no-baseline] [--log PATH] [-h|--help]
-netdiag --watch[=SEC] | --summary[=HOURS] | --history[=N] | --show=ID
-        | --share[=ID|-] | --events[=HOURS]
-netdiag --version | --capabilities | --rules-catalog
-netdiag --monitor [--journal PATH]
-                  [--monitor-fast-interval SEC] [--monitor-degraded-interval SEC]
-                  [--monitor-medium-interval SEC] [--monitor-slow-interval SEC]
-                  [--monitor-count N]
-netdiag --install-watcher | --uninstall-watcher
-netdiag --install-recorder | --uninstall-recorder
-netdiag --repair=ID [--repair-param KEY=VALUE]... [--dry-run] [--json]
+hopwatch [TARGET] [--quick] [--quiet] [--json] [--expert] [--redact]
+         [--gping] [--no-gping] [--no-bufferbloat]
+         [--speed] [--no-speed] [--mtu-only] [--wifi-only] [--speed-only]
+         [--dns-only] [--bufferbloat-only] [--ping-only]
+         [--progress] [--allow-sudo]
+         [--baseline] [--no-baseline] [--log PATH] [-h|--help]
+hopwatch --watch[=SEC] | --summary[=HOURS] | --history[=N] | --show=ID
+         | --share[=ID|-] | --events[=HOURS]
+hopwatch --version | --capabilities | --rules-catalog | --signal-scale
+hopwatch --monitor [--journal PATH]
+                   [--monitor-fast-interval SEC] [--monitor-degraded-interval SEC]
+                   [--monitor-medium-interval SEC] [--monitor-slow-interval SEC]
+                   [--monitor-count N]
+hopwatch --install-watcher | --uninstall-watcher
+hopwatch --install-recorder | --uninstall-recorder
+hopwatch --repair=ID [--repair-param KEY=VALUE]... [--dry-run] [--json]
 ```
 
 `--history`, `--show` and `--monitor` exist for the GUI (see below) but are
@@ -129,8 +130,7 @@ is **opt-in** because `--monitor`'s contract is a process that writes
 nothing to disk; `--install-recorder` is the launchd agent that passes
 the flag. `helpers/events.py` deliberately judges nothing: whether a
 duration is acceptable is a verdict, and verdicts live in
-`lib/diagnosis.sh` against `lib/thresholds.sh` (`AV-1`/`AV-2`, not yet
-written).
+`lib/diagnosis.sh` against `lib/thresholds.sh` (`AV-1`/`AV-2`).
 
 `--monitor` is the machine-readable sibling of `--watch`, not a duplicate
 of it: `--watch` re-runs `--quick` and prints prose for a person, while
@@ -141,7 +141,7 @@ the header of `lib/monitor.sh` for the orphaned-process-group reason.
 
 ## Output modes
 
-- **Default:** colored human-readable stdout + ANSI-stripped log to `~/net-diag/<timestamp>.log`.
+- **Default:** colored human-readable stdout + ANSI-stripped log to `~/hopwatch/<timestamp>.log` (or legacy `~/net-diag/`).
 - **`--json`:** single JSON object to stdout matching [`docs/JSON-SCHEMA.md`](./docs/JSON-SCHEMA.md). No colors, no log unless `--log` also passed.
 - **`--quiet`:** only the punchline sections to stdout — "What should work
   here" and the Diagnosis — with the full log still written. Suitability is
@@ -191,8 +191,8 @@ Before refactoring past ~700 lines of bash, decide bash-modules vs bash+Python h
 ## Workflow expectations
 
 1. Before writing code for a new chunk of work, produce a short plan (< 400 words) covering structure, bash/Python split, implementation order, and clarifying questions.
-2. After implementing, actually run `netdiag` on this machine and paste real output into `examples/sample-output.{txt,json}`. If running in a sandbox, say so explicitly.
-   - **Capture those with `--redact`, from stdout.** This repo is public, and a plain run puts the machine's public IPv6 address and city in the sample — an IPv6 address identifies a household the way a NATed v4 address does not. (The ISP name is kept by design even under `--redact`: `helpers/emit_json.py:275`'s `_REDACT_ENV` deliberately excludes it — ASN and ISP name a provider, which is needed to reason about the fault — so `examples/sample-output.txt` still shows the ISP name alongside `([redacted], Brazil)`.) The trap: `--redact` masks stdout and JSON while the **local log deliberately keeps full detail**, so capturing via `--log` yields an unredacted file that looks like it worked. Use `netdiag --redact --json` and `netdiag --redact | sed $'s/\\x1b\\[[0-9;]*[mK]//g'`. The text sample is the default view, not `--expert`: `--redact` forces `EXPERT=0`, because the expert panel is where the identifying values live.
+2. After implementing, actually run `hopwatch` on this machine and paste real output into `examples/sample-output.{txt,json}`. If running in a sandbox, say so explicitly.
+   - **Capture those with `--redact`, from stdout.** This repo is public, and a plain run puts the machine's public IPv6 address and city in the sample — an IPv6 address identifies a household the way a NATed v4 address does not. (The ISP name is kept by design even under `--redact`: `helpers/emit_json.py:275`'s `_REDACT_ENV` deliberately excludes it — ASN and ISP name a provider, which is needed to reason about the fault — so `examples/sample-output.txt` still shows the ISP name alongside `([redacted], Brazil)`.) The trap: `--redact` masks stdout and JSON while the **local log deliberately keeps full detail**, so capturing via `--log` yields an unredacted file that looks like it worked. Use `hopwatch --redact --json` and `hopwatch --redact | sed $'s/\\x1b\\[[0-9;]*[mK]//g'`. The text sample is the default view, not `--expert`: `--redact` forces `EXPERT=0`, because the expert panel is where the identifying values live.
 3. Commits: one per logical feature group, clean history. Tag releases `v0.2.0+`.
 4. Don't push to GitHub or create the repo until the script runs and sample output looks sane.
 
@@ -200,13 +200,13 @@ Before refactoring past ~700 lines of bash, decide bash-modules vs bash+Python h
 
 All 11 must hold before declaring the project shippable:
 
-1. `netdiag` runs end-to-end on macOS with all 14 sections, no shellcheck warnings, no uncaught errors.
-2. `netdiag --json` produces valid JSON matching `docs/JSON-SCHEMA.md`; `netdiag --json | jq .` succeeds.
-3. `netdiag --quick` skips bufferbloat, mtr, speed test, baseline diff, and WiFi scan; finishes in ≤ 8 s on a healthy network.
+1. `hopwatch` runs end-to-end on macOS with all 14 sections, no shellcheck warnings, no uncaught errors.
+2. `hopwatch --json` produces valid JSON matching `docs/JSON-SCHEMA.md`; `hopwatch --json | jq .` succeeds.
+3. `hopwatch --quick` skips bufferbloat, mtr, speed test, baseline diff, and WiFi scan; finishes in ≤ 8 s on a healthy network.
 4. WiFi diagnostics capture SSID, BSSID, security, channel, and neighborhood scan completely sudo-free (by default; see the opt-in under Permissions).
-5. `netdiag github.com` adds the target to ping, traceroute, TCP-reach, and DNS.
+5. `hopwatch github.com` adds the target to ping, traceroute, TCP-reach, and DNS.
 6. Exit codes work as specified (0/1/2/3).
-7. A successful run writes a parseable human-readable log to `~/net-diag/<timestamp>.log`.
+7. A successful run writes a parseable human-readable log to `~/hopwatch/<timestamp>.log`.
 8. Each diagnosis explains its conclusion with evidence, not just a verdict.
 9. README is complete; `examples/sample-output.{txt,json}` are real captures from an actual run.
 10. The repo is public on GitHub, tagged, with passing CI (shellcheck + bats).

@@ -686,8 +686,8 @@ Run both locally:
 
 ```sh
 brew install shellcheck bats-core jq
-shellcheck bin/hopwatch install.sh lib/*.sh
-bats tests/
+make lint
+make test
 ```
 
 The suite sandboxes `$HOME` (`tests/setup_suite.bash`), so running it never

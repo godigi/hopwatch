@@ -99,6 +99,20 @@ if ! curl -fL --progress-bar "$DOWNLOAD_URL" -o "$ARCHIVE_PATH"; then
   fi
 fi
 
+# ── Verify checksum (when SHA256SUMS.txt is published for this release) ──
+CHECKSUMS_URL="${DOWNLOAD_URL%/*}/SHA256SUMS.txt"
+CHECKSUMS_PATH="$TMP_DIR/SHA256SUMS.txt"
+if curl -fsSL "$CHECKSUMS_URL" -o "$CHECKSUMS_PATH" 2>/dev/null; then
+  EXPECTED_SHA="$(awk -v name="$ASSET_NAME" '$2 == name { print $1; exit }' "$CHECKSUMS_PATH")"
+  if [ -n "$EXPECTED_SHA" ]; then
+    ACTUAL_SHA="$(shasum -a 256 "$ARCHIVE_PATH" | awk '{ print $1 }')"
+    if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+      die "SHA-256 checksum mismatch for $ASSET_NAME (expected $EXPECTED_SHA, got $ACTUAL_SHA)"
+    fi
+    cyan "• Verified SHA-256 checksum for $ASSET_NAME"
+  fi
+fi
+
 # ── Extract and install ──────────────────────────────────────────────────
 cyan "• Installing to $TARGET_APP..."
 EXTRACTED_APP=""
