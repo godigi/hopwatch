@@ -54,6 +54,7 @@ A process that nettop reported but `ps` no longer lists cannot be shown to be
 anyone's, so it is neither named nor trusted: it lands in `excluded`.
 """
 
+import math
 import os
 import re
 import subprocess
@@ -172,7 +173,7 @@ def is_own(pid, name, table, self_pid):
 
 
 def mbps(byte_count, seconds):
-    if seconds <= 0:
+    if not math.isfinite(seconds) or seconds <= 0:
         return 0.0
     return byte_count * 8 / seconds / 1_000_000
 
@@ -186,6 +187,10 @@ def main():
         self_pid = int(sys.argv[2])
     except ValueError:
         print("hog.py: interval must be a number and pid an integer", file=sys.stderr)
+        return 3
+
+    if not math.isfinite(interval):
+        print("hog.py: interval must be a finite number", file=sys.stderr)
         return 3
 
     snapshots = parse_snapshots(sys.stdin.read())

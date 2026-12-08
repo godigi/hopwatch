@@ -43,12 +43,22 @@ enum PowerSourceHelper {
         #endif
     }
 
-    /// True when running unplugged on battery power below 20% charge (or in Low Power Mode while on battery).
-    static var isLowBattery: Bool {
-        guard isOnBattery else { return false }
-        if let pct = batteryPercentage {
+    /// Pure evaluator for low-battery / Low Power Mode gating (unit-testable).
+    static func evaluateLowBattery(onBattery: Bool, percentage: Int?, lowPowerMode: Bool) -> Bool {
+        guard onBattery else { return false }
+        if lowPowerMode { return true }
+        if let pct = percentage {
             return pct < 20
         }
-        return isLowPowerMode
+        return false
+    }
+
+    /// True when running unplugged on battery power below 20% charge (or in Low Power Mode while on battery).
+    static var isLowBattery: Bool {
+        evaluateLowBattery(
+            onBattery: isOnBattery,
+            percentage: batteryPercentage,
+            lowPowerMode: isLowPowerMode
+        )
     }
 }

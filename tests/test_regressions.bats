@@ -325,3 +325,73 @@ spin() {
   [ "$VPN_TYPE" = "tailscale-exit-node" ]
   [[ "$VPN_NAME" == *"100.64.1.2"* ]]
 }
+
+@test "wifi_disconnect_run ignores CoreWiFi GET LINK DOWN STATUS queries and counts real disconnects" {
+  . "$REPO/lib/wifi_disconnect.sh"
+  mkdir -p "$BATS_TEST_TMPDIR/bin"
+  cat <<'EOF' > "$BATS_TEST_TMPDIR/bin/log"
+#!/bin/sh
+cat <<'LOG'
+2026-11-22 16:21:07.123456+0700 0x100 Default 0x0 819 0 WiFiAgent: (CoreWiFi) [com.apple.WiFiManager:] [corewifi] BEGIN REQ [GET LINK DOWN STATUS] (pid=819 proc=WiFiAgent)
+2026-11-22 16:21:07.123595+0700 0x100 Default 0x0 819 0 WiFiAgent: (CoreWiFi) [com.apple.WiFiManager:] [corewifi] END REQ [GET LINK DOWN STATUS] took 0.000139417s (pid=819 proc=WiFiAgent)
+LOG
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/log"
+  PATH="$BATS_TEST_TMPDIR/bin:$PATH" IS_WIFI=1 QUICK=0 WIFI_DISCONNECT_WINDOW_HOURS=1
+  WIFI_DISCONNECT_COUNT=0
+  wifi_disconnect_run >/dev/null
+  [ "$WIFI_DISCONNECT_COUNT" -eq 0 ]
+
+  cat <<'EOF' > "$BATS_TEST_TMPDIR/bin/log"
+#!/bin/sh
+cat <<'LOG'
+2026-11-22 16:21:07.123456+0700 0x100 Default 0x0 819 0 WiFiAgent: (CoreWiFi) [com.apple.WiFiManager:] [corewifi] BEGIN REQ [GET LINK DOWN STATUS] (pid=819 proc=WiFiAgent)
+2026-11-22 16:21:07.123595+0700 0x100 Default 0x0 819 0 WiFiAgent: (CoreWiFi) [com.apple.WiFiManager:] [corewifi] END REQ [GET LINK DOWN STATUS] took 0.000139417s (pid=819 proc=WiFiAgent)
+2026-11-22 16:22:01.000000+0700 0x101 Default 0x0 470 0 airportd: Info: disassociated from HomeNet reason=8
+2026-11-22 16:23:05.000000+0700 0x102 Default 0x0 470 0 airportd: Info: en0 link down
+LOG
+EOF
+  chmod +x "$BATS_TEST_TMPDIR/bin/log"
+  WIFI_DISCONNECT_COUNT=0
+  wifi_disconnect_run >/dev/null
+  [ "$WIFI_DISCONNECT_COUNT" -eq 2 ]
+}
+
+@test "informational rules FW-1, PX-1, DH-2, W3, and W6 carry no impacts and do not degrade suitability" {
+  run "$REPO/bin/hopwatch" --rules-catalog
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | python3 -c '
+import json, os, sys
+sys.path.insert(0, os.path.join("'"$REPO"'", "helpers"))
+from suitability import project
+
+by_id = {r["id"]: r for r in json.load(sys.stdin)["rules"]}
+for rid in ("FW-1", "PX-1", "DH-2", "W3", "W6"):
+    assert "impacts" not in by_id[rid], f"{rid} should not carry impacts: {by_id[rid]}"
+
+out = project(
+    fired=["VPN-1", "VPN-2", "FW-1", "PX-1", "DH-2", "W3", "W6", "WAN-1b"],
+    measured={"bufferbloat", "loss", "speed", "mtu", "path"},
+)
+assert all(e["verdict"] == "good" for e in out), out
+'
+}
+
+@test "chained home routers record passive double_nat telemetry without emitting NAT-1 diagnosis or warning" {
+  # shellcheck source=../lib/wan.sh
+  . "$REPO/lib/wan.sh"
+  TRACE_LINES=$'1|192.168.1.1|1.2\n2|192.168.0.1|2.4\n3|1.1.1.1|12.5\n'
+  GATEWAY="192.168.1.1"
+  WAN_DOUBLE_NAT=0
+  WAN_DOUBLE_NAT_CHAIN=""
+  WAN_LB_ACTIVE=0
+  WAN_LB_ASNS=""
+  DIAG=(); DIAG_SEV=(); DIAG_RULE=(); MAX_SEVERITY=0
+
+  wan_double_nat_run >/dev/null
+  [ "$WAN_DOUBLE_NAT" -eq 1 ]
+
+  wan_diagnosis_run
+  [ "${#DIAG[@]}" -eq 0 ]
+  [ "$MAX_SEVERITY" -eq 0 ]
+}

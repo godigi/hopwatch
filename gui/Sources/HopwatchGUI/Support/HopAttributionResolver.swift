@@ -122,7 +122,7 @@ public enum HopAttributionResolver {
     // EDNS-1 is `info` ("nothing to fix") and is deliberately not here: an
     // encrypted-DNS profile is not a Mac fault and must never make the
     // support report blame this computer.
-    private static let macWarningRules: Set<String> = ["BR-1", "HOG-1", "CONN-1"]
+    private static let macWarningRules: Set<String> = ["BR-1", "HOG-1", "CONN-1", "D7"]
 
     // WD-1 is `warn` in the catalog, so it lives in the warning set.
     private static let wifiCriticalRules: Set<String> = ["G1", "WF-1", "WJ-1"]
@@ -131,7 +131,7 @@ public enum HopAttributionResolver {
     // DI-2 (duplicate IP on the LAN) and ETH-2 (half duplex) are `critical`
     // and local. LAN-1 and DH-2 are `info` and are not faults.
     private static let routerCriticalRules: Set<String> = ["G2", "DI-1", "DI-2", "N1c", "DH-3", "ETH-2"]
-    private static let routerWarningRules: Set<String> = ["G3", "B1", "NAT-1", "DH-1", "ETH-1"]
+    private static let routerWarningRules: Set<String> = ["G3", "B1", "DH-1", "ETH-1"]
 
     // D1 is `warn`. SP-1 is `info` and names the Wi-Fi, not the provider.
     // BL-1 says a metric regressed against history, which names no hop.
@@ -214,7 +214,7 @@ public enum HopAttributionResolver {
         var ispHealth: HopHealth = .healthy
         if !ruleSet.isDisjoint(with: ispCriticalRules) || (effectiveInetLoss != nil && effectiveInetLoss! >= 10) {
             ispHealth = .critical
-        } else if !ruleSet.isDisjoint(with: ispWarningRules) || (effectiveInetLoss != nil && effectiveInetLoss! >= 3.0 && effectiveGatewayLoss != nil && effectiveGatewayLoss! == 0) || (bufferbloatInet != nil && bufferbloatInet! >= 150) {
+        } else if !ruleSet.isDisjoint(with: ispWarningRules) || (effectiveInetLoss != nil && effectiveInetLoss! >= 3.0 && (effectiveGatewayLoss == 0 || isRouterFirewallFiltered)) || (bufferbloatInet != nil && bufferbloatInet! >= 150) {
             ispHealth = .warning
         }
 
@@ -238,7 +238,7 @@ public enum HopAttributionResolver {
             headline = "System Out of Network Sockets"
             badgeTitle = "Culprit: Socket Exhaustion"
             reassurance = "Your Mac has exhausted its available network sockets, preventing applications from opening new connections."
-        } else if recentRoamed && isWifi && wifiHealth != .critical && (gatewayLoss ?? 0) < 20.0 {
+        } else if recentRoamed && isWifi && wifiHealth != .critical && (effectiveGatewayLoss ?? 0) < 20.0 {
             culprit = .wifi
             headline = "Switched Wi-Fi Access Point"
             badgeTitle = "Notice: Wi-Fi Roamed"
@@ -247,7 +247,7 @@ public enum HopAttributionResolver {
             if wifiHealth == .healthy {
                 wifiHealth = .warning
             }
-        } else if ruleSet.contains("BR-1") && !ruleSet.contains("N1") && !ruleSet.contains("N1b") && !ruleSet.contains("P1") && (gatewayLoss ?? 0) < 50.0 {
+        } else if ruleSet.contains("BR-1") && !ruleSet.contains("N1") && !ruleSet.contains("N1b") && !ruleSet.contains("P1") && (effectiveGatewayLoss ?? 0) < 50.0 {
             culprit = .mac
             headline = "Browser Needs Relaunch"
             badgeTitle = "Culprit: Browser App"
@@ -263,7 +263,7 @@ public enum HopAttributionResolver {
                 reassurance = "Apple Wireless Direct Link (AirDrop/Sidecar) channel hopping is causing periodic latency spikes. Setting AirDrop to 'Receiving Off' in Control Center restores steady ping."
             } else if ruleSet.contains("W6") {
                 headline = "Connected to 2.4 GHz Wi-Fi Band"
-                let hasDrops = gatewayLoss != nil && gatewayLoss! > 0
+                let hasDrops = effectiveGatewayLoss != nil && effectiveGatewayLoss! > 0
                 badgeTitle = hasDrops ? "Culprit: 2.4 GHz Band" : "Advisory: 2.4 GHz Band"
                 reassurance = "Your Mac is connected to the slower 2.4 GHz band while a faster 5 GHz band is available. Toggling Wi-Fi off and back on will prompt your Mac to join 5 GHz."
             } else if ruleSet.contains("W4") {
@@ -276,7 +276,7 @@ public enum HopAttributionResolver {
                 reassurance = "Your Mac hears the router well, but the router struggles to hear your Mac (asymmetric link). Moving closer balances transmission power."
             } else if ruleSet.contains("WS-1") {
                 headline = "Wi-Fi Channel Crowded"
-                let hasDrops = gatewayLoss != nil && gatewayLoss! > 0
+                let hasDrops = effectiveGatewayLoss != nil && effectiveGatewayLoss! > 0
                 badgeTitle = hasDrops ? "Culprit: Crowded Channel" : "Advisory: Crowded Channel"
                 reassurance = "Your Wi-Fi channel is crowded by neighboring networks. If performance is inconsistent, changing your router to a less congested channel will improve stability."
             } else if let rssi = wifiRSSI, (rssi <= -70 || ruleSet.contains("W1")) {
@@ -358,6 +358,10 @@ public enum HopAttributionResolver {
                 headline = "Some New Connections Are Failing"
                 badgeTitle = "Culprit: Failing Connections"
                 reassurance = "New connections from this Mac are being refused or dropped while pings to your router and the internet come back clean."
+            } else if ruleSet.contains("D7") {
+                headline = "macOS DNS Cache Stuck or Stale"
+                badgeTitle = "Culprit: Mac Lookup Service"
+                reassurance = "Your DNS servers can resolve websites directly, but macOS's own lookup service (mDNSResponder) is failing — usually from a stale cached failure. Resetting the DNS cache clears it."
             } else {
                 reassurance = "A local application or system configuration on your Mac is affecting network connectivity."
             }
@@ -401,7 +405,7 @@ public enum HopAttributionResolver {
         )
         // The CLI's own sentence for these two is the explanation; the
         // resolver only decides who is to blame.
-        if let ruleID = ["BR-1", "SOCK-1"].first(where: { rules.contains($0) }),
+        if let ruleID = ["BR-1", "SOCK-1", "D7"].first(where: { rules.contains($0) }),
            let brDiag = snapshot.diagnosis.first(where: { $0.rule == ruleID }),
            res.culprit == .mac {
             res = Result(

@@ -146,8 +146,8 @@ struct HopwatchRunner {
         }
 
         let started = Date()
-        let (out, _, status) = try await execute(arguments: args,
-                                                 stderrLines: continuation)
+        let (out, err, status) = try await execute(arguments: args,
+                                                   stderrLines: continuation)
         // Every event is applied before the caller sees the result, so the
         // view never renders a finished run over a half-filled phase list.
         await pump?.value
@@ -159,7 +159,11 @@ struct HopwatchRunner {
         try Task.checkCancellation()
 
         if status == 3 {
-            throw NetdiagError.scriptError(out.isEmpty ? "exit status 3" : String(out.prefix(400)))
+            if err.contains("requires bash 5+") {
+                throw NetdiagError.bash5Required
+            }
+            let detail = err.isEmpty ? (out.isEmpty ? "exit status 3" : out) : err
+            throw NetdiagError.scriptError(String(detail.prefix(400)))
         }
         guard let data = out.data(using: .utf8) else {
             throw NetdiagError.badJSON(String(out.prefix(200)))
@@ -182,8 +186,11 @@ struct HopwatchRunner {
         var args: [String] = []
         if limit > 0 { args.append("--history=\(limit)") } else { args.append("--history") }
 
-        let (out, _, status) = try await execute(arguments: args)
-        if status != 0 { throw NetdiagError.scriptError(String(out.prefix(400))) }
+        let (out, err, status) = try await execute(arguments: args)
+        if status != 0 {
+            let detail = err.isEmpty ? out : err
+            throw NetdiagError.scriptError(String(detail.prefix(400)))
+        }
         guard let data = out.data(using: .utf8) else {
             throw NetdiagError.badJSON(String(out.prefix(200)))
         }
@@ -249,9 +256,12 @@ struct HopwatchRunner {
     /// leaving the window open long enough.
     static func show(id: String) async throws -> RunDetail {
         try await CapabilityStore.shared.requireSupport(for: .show)
-        let (out, _, status) = try await execute(arguments: ["--show=\(id)"])
+        let (out, err, status) = try await execute(arguments: ["--show=\(id)"])
         if status == 3 { throw NetdiagError.runNotFound }
-        if status != 0 { throw NetdiagError.scriptError(String(out.prefix(400))) }
+        if status != 0 {
+            let detail = err.isEmpty ? out : err
+            throw NetdiagError.scriptError(String(detail.prefix(400)))
+        }
         guard let data = out.data(using: .utf8),
               var detail = try? JSONDecoder().decode(RunDetail.self, from: data) else {
             throw NetdiagError.badJSON(String(out.prefix(200)))

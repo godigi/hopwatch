@@ -99,8 +99,8 @@ enum EffectiveLoss {
         let gwLoss: Double? = filtering.gatewayLeg ? nil : sample.gateway.lossPct
 
         var candidateGW = gwLoss
-        if hasRecentRoam, let gw = candidateGW, gw < 10.0 {
-            candidateGW = inetLoss ?? 0.0
+        if hasRecentRoam, let gw = candidateGW, gw < 10.0, let inet = inetLoss {
+            candidateGW = inet
         }
 
         if let inetLoss, let candidateGW {
@@ -109,7 +109,9 @@ enum EffectiveLoss {
             }
             return candidateGW > inetLoss ? sample.gateway.lastProbeLossPct : sample.internet.lastProbeLossPct
         }
-        return inetLoss != nil ? sample.internet.lastProbeLossPct : sample.gateway.lastProbeLossPct
+        if inetLoss != nil { return sample.internet.lastProbeLossPct }
+        if candidateGW != nil { return sample.gateway.lastProbeLossPct }
+        return nil
     }
 
     /// Unified effective packet loss across the internet and gateway probes,

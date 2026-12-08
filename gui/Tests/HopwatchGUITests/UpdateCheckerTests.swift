@@ -172,4 +172,57 @@ struct UpdateCheckerTests {
         #expect(checker.hasUpdate == false)
         #expect(checker.availableRelease == nil)
     }
+
+    @Test("cancelling an in-flight install resets download state and restores release status")
+    @MainActor
+    func cancelInstallResetsDownloadState() {
+        let checker = UpdateChecker()
+        let release = GitHubRelease(
+            tagName: "v2.1.0",
+            name: "Hopwatch 2.1.0",
+            body: "- New feature",
+            htmlUrl: nil,
+            publishedAt: nil,
+            assets: []
+        )
+        checker.availableRelease = release
+        checker.hasUpdate = true
+        checker.isDownloading = true
+        checker.downloadProgress = 0.62
+        checker.statusMessage = "Downloading v2.1.0…"
+        checker.errorMessage = "Previous transient error"
+
+        checker.cancelInstall()
+
+        #expect(checker.isDownloading == false)
+        #expect(checker.downloadProgress == 0.0)
+        #expect(checker.errorMessage == nil)
+        #expect(checker.statusMessage == "Update available: v2.1.0")
+        #expect(checker.availableRelease?.cleanVersion == "2.1.0")
+    }
+
+    @Test("skipping a version while downloading cancels the install cleanly")
+    @MainActor
+    func skipVersionCancelsInFlightDownload() {
+        let checker = UpdateChecker()
+        checker.availableRelease = GitHubRelease(
+            tagName: "v2.2.0",
+            name: "Hopwatch 2.2.0",
+            body: "- Improvements",
+            htmlUrl: nil,
+            publishedAt: nil,
+            assets: []
+        )
+        checker.hasUpdate = true
+        checker.isDownloading = true
+        checker.downloadProgress = 0.45
+
+        checker.skipVersion("2.2.0")
+
+        #expect(checker.isDownloading == false)
+        #expect(checker.downloadProgress == 0.0)
+        #expect(checker.hasUpdate == false)
+        #expect(checker.availableRelease == nil)
+        #expect(Defaults.skippedUpdateVersion == "2.2.0")
+    }
 }

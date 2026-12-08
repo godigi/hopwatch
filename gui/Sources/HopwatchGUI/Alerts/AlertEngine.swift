@@ -101,7 +101,20 @@ final class AlertEngine {
     /// fired against measurements the app's own traffic is distorting.
     var scanInProgress = false
     /// Set from the display-sleep / battery / user-toggle paths.
-    var monitoringPaused = false
+    /// Clearing live (non-scanOnly) alerts immediately on pause prevents stale
+    /// pre-pause alerts from remaining visible until monitoring resumes.
+    var monitoringPaused = false {
+        didSet {
+            if monitoringPaused && !oldValue {
+                for id in Array(active.keys) {
+                    if let def = AlertDefinition.byID(id), !def.scanOnly {
+                        active.removeValue(forKey: id)
+                        conditionSince.removeValue(forKey: id)
+                    }
+                }
+            }
+        }
+    }
     /// Supplied by NetworkEventWatcher: true for 30 s after any network
     /// transition.
     var inNetworkGracePeriod: () -> Bool = { false }
@@ -226,7 +239,7 @@ final class AlertEngine {
         // run (`evaluate(run:)`, which the coordinator calls while
         // `scanInProgress` is still true), so the traffic the flag guards
         // against has already stopped, and holding it here would suppress
-        // every one of them — clock drift, IP conflict, double NAT, lease
+        // every one of them — clock drift, IP conflict, lease
         // expiry, slower-than-usual — on exactly the path that raises them.
         if scanInProgress && !def.scanOnly { return "a check is running" }
         // The two suppressors below are about the *live* stream: a paused
@@ -257,7 +270,8 @@ final class AlertEngine {
     func evaluate(sample: MonitorSample) {
         defer { previousSample = sample }
         let now = self.now()
-        let networkKey = sample.network.id ?? "unknown"
+        let rawNet = sample.network.id ?? "unknown"
+        let networkKey = NetworkIdentity.canonical(rawNet) ?? rawNet
 
         // The catalog loads after the first alerts can fire; this is the
         // cheapest place to notice it has, and a sample arrives every few
@@ -668,15 +682,36 @@ final class AlertEngine {
     /// network" means exactly that.
     func networkChanged(to id: String?) {
         guard let id else { return }
-        for key in firedForNetwork.keys where key != id {
+        let canonical = NetworkIdentity.canonical(id) ?? id
+        for key in firedForNetwork.keys where key != canonical {
             firedForNetwork.removeValue(forKey: key)
         }
     }
 
-    func invalidateConnection() {
+    func invalidateConnection(preservingGatewayTransitionTo nextSample: MonitorSample? = nil) {
+        var preserved: [String: Transition] = [:]
+        if let nextSample {
+            let nextSSID = HopwatchCoordinator.readableSSID(nextSample.link.ssid)
+                ?? HopwatchCoordinator.readableSSID(liveSSID())
+            let nextMAC = nextSample.link.gatewayMAC.flatMap { $0.isEmpty ? nil : $0 }
+            if let nextSSID, !nextSSID.isEmpty, let nextMAC {
+                if case .gatewayChanged(let knownSSID, let knownMAC)? = pendingTransition["different-network"],
+                   knownSSID == nextSSID, knownMAC != nextMAC {
+                    preserved["different-network"] = .gatewayChanged(ssid: knownSSID, knownMAC: knownMAC)
+                } else if let prev = previousSample {
+                    let prevSSID = HopwatchCoordinator.readableSSID(prev.link.ssid)
+                        ?? ((prev.network.id != nil && prev.network.id == nextSample.network.id) ? nextSSID : nil)
+                    if prevSSID == nextSSID,
+                       let prevMAC = prev.link.gatewayMAC, !prevMAC.isEmpty,
+                       prevMAC != nextMAC {
+                        preserved["different-network"] = .gatewayChanged(ssid: nextSSID, knownMAC: prevMAC)
+                    }
+                }
+            }
+        }
         active = [:]
         conditionSince = [:]
-        pendingTransition = [:]
+        pendingTransition = preserved
         previousSample = nil
     }
 

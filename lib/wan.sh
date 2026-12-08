@@ -6,7 +6,7 @@
 #   - wan_load_balancing_run: 3× parallel curl to ifconfig.co; flags
 #     multiple ASNs / IPs (dual-WAN, CGNAT round-robin). Rule WAN-1/WAN-1b.
 #   - wan_double_nat_run: walks TRACE_LINES counting consecutive RFC1918
-#     hops before the first CGNAT (100.64/10) or public address. Rule NAT-1.
+#     hops before the first CGNAT (100.64/10) or public address.
 #   - wan_upnp_run: probes UPnP via `upnpc -s` or raw SSDP, optional
 #     NAT-PMP fallback to gateway:5351. Rule UP-1.
 #
@@ -95,7 +95,7 @@ wan_double_nat_run() {
   # diagnosis explaining it wasn't a problem.
   if [ "$WAN_NAT_HOME_COUNT" -gt 1 ]; then
     WAN_DOUBLE_NAT=1
-    warn "Double-NAT detected: $WAN_NAT_HOME_COUNT chained routers on your side of the link."
+    info "Double-NAT detected: $WAN_NAT_HOME_COUNT chained routers on your side of the link."
     info "Home chain: $WAN_NAT_HOME_CHAIN"
     [ -n "$WAN_NAT_ISP_CHAIN" ] && info "ISP transit: $WAN_NAT_ISP_CHAIN"
     info "UPnP / port-forwarding from apps usually fails through double-NAT."
@@ -205,10 +205,10 @@ wan_upnp_run() {
       # that's the URL, captured separately.
       WAN_UPNP_DEVICE="$(printf '%s\n' "$upnpc_out" \
         | awk '
-            BEGIN{IGNORECASE=1}
-            /^[[:space:]]*st:[[:space:]]/         {sub(/^[[:space:]]*st:[[:space:]]*/, "");           print; exit}
-            /^[[:space:]]*UPnP device:[[:space:]]/{sub(/^[[:space:]]*UPnP device:[[:space:]]*/, ""); print; exit}
-            /^Found valid IGD/                    {sub(/^[[:space:]]+/, ""); print; exit}
+            { lc = tolower($0) }
+            lc ~ /^[[:space:]]*st:[[:space:]]/          {sub(/^[[:space:]]*[Ss][Tt]:[[:space:]]*/, "");                                  print; exit}
+            lc ~ /^[[:space:]]*upnp device:[[:space:]]/ {sub(/^[[:space:]]*[Uu][Pp][Nn][Pp][[:space:]]+[Dd][Ee][Vv][Ii][Cc][Ee]:[[:space:]]*/, ""); print; exit}
+            lc ~ /^found valid igd/                     {sub(/^[[:space:]]+/, ""); print; exit}
           ')"
       [ -z "$WAN_UPNP_DEVICE" ] && WAN_UPNP_DEVICE="IGD (label not parsed)"
       if [ -n "$WAN_UPNP_URL" ]; then
@@ -291,14 +291,10 @@ wan_diagnosis_run() {
       add_diag info WAN-1b "You're behind your ISP's shared-address pool — they're handing your traffic different public IPs ($WAN_LB_IPS) each time even though it's all the same ISP ($WAN_LB_ASNS). Common on cellular and budget connections. Apps that geo-locate or need a stable IP may get confused (technical: CGNAT round-robin)."
     fi
   fi
-  # WAN_DOUBLE_NAT now means "home-side double-NAT" — wan_double_nat_run
-  # does the home/ISP split up front (via _wan_split_nat_chain) so the
-  # Report card and this diagnosis can't disagree about it.
-  if [ "$WAN_DOUBLE_NAT" -eq 1 ]; then
-    local _isp_note=""
-    [ -n "$WAN_NAT_ISP_CHAIN" ] && _isp_note=", then your ISP transit ($WAN_NAT_ISP_CHAIN)"
-    add_diag warn NAT-1 "You have ${WAN_NAT_HOME_COUNT} routers chained together in your home (${WAN_NAT_HOME_CHAIN})${_isp_note}. That can interfere with peer-to-peer game hosting, Plex, Steam in-home streaming, video doorbells, and anything else that needs to \"open a port\" — incoming connections get lost between the routers. Fix: log into the outer router's admin page and set it to \"bridge mode\" or \"access-point mode\" so the inner router does the routing alone."
-  elif [ "$WAN_NAT_ISP_COUNT" -gt 1 ]; then
+  # Double-NAT (NAT-1) is retired as a diagnosis/alert: chained routers are
+  # routine on mesh, ISP modem+router, apartment, and hotel setups and are
+  # reported passively via wan.double_nat telemetry and the NAT topology row.
+  if [ "${WAN_DOUBLE_NAT:-0}" -eq 0 ] && [ "${WAN_NAT_ISP_COUNT:-0}" -gt 1 ]; then
     add_diag info NAT-1b "Your ISP routes you through their internal network (${WAN_NAT_ISP_CHAIN}) before reaching the public internet. That's their normal setup, not a problem on your end; mentioning it because it explains why traceroute shows private-network addresses several hops in."
   fi
   # UPnP state is already shown in its own section with a `warn`-styled

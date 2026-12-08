@@ -17,7 +17,8 @@ wifi_disconnect_run() {
   wifi_log_out="$(with_timeout 10 log show \
       --predicate 'subsystem CONTAINS[c] "wifi" OR subsystem CONTAINS[c] "airport"' \
       --info --last "${WIFI_DISCONNECT_WINDOW_HOURS}h" 2>/dev/null \
-    | grep -Ei 'association|disassoc|deauth|roam|link down|link up' || true)"
+    | grep -Ei 'association|disassoc|deauth|roam|link down|link up' \
+    | grep -Eiv 'GET LINK DOWN STATUS|(BEGIN|END) REQ \[' || true)"
   # Count only event lines, not `disassoc=...` substrings inside dictionary
   # dumps. Match the canonical past-tense verbs and other unambiguous tokens.
   WIFI_DISCONNECT_COUNT="$(printf '%s' "$wifi_log_out" \

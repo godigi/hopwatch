@@ -205,6 +205,24 @@ import Testing
         #expect(noLoss.title != "Moderate Internet Packet Loss")
     }
 
+    @Test func translatesRoutineActivityEventKindsWithoutRestartRouterAdvice() {
+        let kinds: [(String, String)] = [
+            ("wifi-network-changed", "Joined CoffeeShop"),
+            ("isp-changed", "ISP changed: Comcast → AT&T"),
+            ("country-changed", "Country changed: US → JP"),
+            ("vpn-connected", "VPN active on utun4"),
+            ("rule-cleared", "Cleared: Moderate packet loss"),
+            ("public-ip-changed", "Public IP changed"),
+            ("gap", "Mac was asleep"),
+            ("wifi-roamed", "Roamed to access point"),
+        ]
+        for (kind, summary) in kinds {
+            let result = PlainEnglishTranslator.translate(ruleId: nil, kind: kind, summary: summary)
+            #expect(result.action.isEmpty, "Routine event kind \(kind) should not suggest restarting the router")
+            #expect(!result.explanation.contains("Hopwatch detected this condition"))
+        }
+    }
+
     // MARK: - Fallbacks and Edge Cases
 
     @Test func handlesUnknownRulesAndEmptyInputsSensibly() {

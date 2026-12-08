@@ -41,6 +41,7 @@ struct NetworksView: View {
     @State private var draftNoteText: String = ""
     @State private var mergeSource: HistoryDocument.Network?
     @State private var problemsOnly = false
+    @State private var exportToast: String? = nil
 
     enum CheckScope: String, CaseIterable, Identifiable {
         case all = "All checks"
@@ -78,11 +79,26 @@ struct NetworksView: View {
     }
 
     private func isWiFi(_ net: HistoryDocument.Network) -> Bool {
-        net.id.starts(with: "wifi:") || !net.ssids.isEmpty
+        net.id.starts(with: "wifi:")
+            || net.id.starts(with: "ssid:")
+            || !net.ssids.isEmpty
+            || (net.metricSamples["wifi_rssi_dbm"] ?? 0) > 0
+            || (net.metricSamples["wifi_rssi"] ?? 0) > 0
+            || (isCurrent(net) && coordinator.linkIsWiFi)
     }
 
     private func isEthernet(_ net: HistoryDocument.Network) -> Bool {
-        net.id.starts(with: "lan:")
+        guard !isWiFi(net) else { return false }
+        return net.id.starts(with: "lan:")
+            || net.id.starts(with: "eth:")
+            || (isCurrent(net) && !coordinator.linkIsWiFi && !coordinator.linkIsDown)
+    }
+
+    private func formattedBridgedID(_ raw: String) -> String {
+        if raw.hasPrefix("ssid:") { return String(raw.dropFirst(5)) }
+        if raw.hasPrefix("gw:")   { return "gateway \(raw.dropFirst(3))" }
+        if raw.hasPrefix("mac:")  { return "router \(raw.dropFirst(4))" }
+        return raw
     }
 
     private func networkTypeIcon(_ net: HistoryDocument.Network) -> String {
@@ -142,12 +158,17 @@ struct NetworksView: View {
         }
         .onChange(of: selectedNetworkID) { old, new in
             editingName = false
+            editingNoteForNetworkID = nil
+            if old != new { selectedRunRoute = nil }
             if old != nil && new == nil { userDeselected = true }
             if new != nil { userDeselected = false }
         }
         .sheet(item: $mergeSource) { source in
             MergeSheet(source: source) { destination in
                 store.merge(source.id, into: destination)
+                if selectedNetworkID == source.id {
+                    selectedNetworkID = destination
+                }
                 mergeSource = nil
             } onCancel: {
                 mergeSource = nil
@@ -378,11 +399,20 @@ struct NetworksView: View {
             activeSpeedTest: activeSpeed,
             activeLiveMetrics: activeLive
         )
+        // Build a strictly historical baseline (without active live fallbacks)
+        // so we never compare a live sample against itself on a brand-new network.
+        let historicalBaseline = NetworkHistoryStore.memory(
+            for: net,
+            displayName: store.displayName(for: net.id),
+            runs: runs
+        )
+        let hasStoredBaseline = historicalBaseline.typicalGatewayLatencyMs != nil
+            || historicalBaseline.typicalDownMbps != nil
         let comp: NetworkComparison? = {
-            if isActive, let latest = coordinator.liveSample {
+            if isActive, !coordinator.linkIsDown, hasStoredBaseline, let latest = coordinator.liveSample {
                 return NetworkHistoryStore.compare(
                     sample: latest,
-                    baseline: mem,
+                    baseline: historicalBaseline,
                     fallbackDownMbps: coordinator.currentSpeedTest?.speed.downMbps
                 )
             }
@@ -391,6 +421,21 @@ struct NetworksView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 networkHeader(net)
+                if let toast = exportToast {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Theme.ColorToken.green)
+                            .font(.system(size: 11))
+                        Text(toast)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.ColorToken.ink)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Theme.ColorToken.nodeBackground)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(Theme.ColorToken.line, lineWidth: 1))
+                }
                 networkNotesCard(net)
                 NetworkDetailCard(memory: mem, comparison: comp, showHeader: false, showCardTitle: true)
                 if !net.bridgedFrom.isEmpty {
@@ -398,7 +443,7 @@ struct NetworksView: View {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        Text("Includes merged records from: \(net.bridgedFrom.joined(separator: ", "))")
+                        Text("Includes merged records from: \(net.bridgedFrom.map(formattedBridgedID).joined(separator: ", "))")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -458,6 +503,7 @@ struct NetworksView: View {
                         .controlSize(.small)
                         .help("Export all recorded checks for this network as CSV")
 
+                        let canRename = store.canRename(net.id)
                         Button {
                             editingName = true
                             draftName = store.displayName(for: net.id)
@@ -466,7 +512,12 @@ struct NetworksView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .disabled(!canRename)
+                        .help(canRename
+                              ? "Give this network a custom name"
+                              : "Networks identified only by a private router IP cannot be renamed. Merge with another record or enable Location Services for Wi-Fi names.")
 
+                        let canMerge = store.mergedNetworksByRecency.count > 1
                         Button {
                             mergeSource = net
                         } label: {
@@ -474,6 +525,10 @@ struct NetworksView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .disabled(!canMerge)
+                        .help(canMerge
+                              ? "Merge this network's history into another recorded network"
+                              : "At least two recorded networks are needed to merge.")
 
                         if store.manualMerges.values.contains(net.id) {
                             Button("Unmerge") {
@@ -654,11 +709,21 @@ struct NetworksView: View {
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
         let name = "\(safeName)-history.csv"
-        DiagnosticReportSharing.saveFile(
+        if case .saved(let url) = DiagnosticReportSharing.saveFile(
             content: csv,
             defaultName: name,
             contentType: .commaSeparatedText
-        )
+        ) {
+            withAnimation {
+                exportToast = "Saved \(url.lastPathComponent)"
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(2.5))
+                withAnimation {
+                    exportToast = nil
+                }
+            }
+        }
     }
 
     // MARK: - Checks list (inline, no navigation push)
@@ -1077,17 +1142,31 @@ struct MergeSheet: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            List(selection: $destination) {
-                ForEach(coordinator.history.mergedNetworksByRecency.filter { $0.id != source.id }) { net in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(coordinator.history.displayName(for: net.id))
-                        Text("\(Self.recordCount(net)) · \(net.gateways.joined(separator: ", "))")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    .tag(net.id)
+            let candidates = coordinator.history.mergedNetworksByRecency.filter { $0.id != source.id }
+            if candidates.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "network")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                    Text("No other networks available to merge into.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity)
+                .frame(height: 120)
+            } else {
+                List(selection: $destination) {
+                    ForEach(candidates) { net in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(coordinator.history.displayName(for: net.id))
+                            Text("\(Self.recordCount(net)) · \(net.gateways.joined(separator: ", "))")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .tag(net.id)
+                    }
+                }
+                .frame(height: 200)
             }
-            .frame(height: 200)
 
             HStack {
                 Spacer()

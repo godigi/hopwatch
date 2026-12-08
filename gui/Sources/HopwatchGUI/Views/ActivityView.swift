@@ -213,7 +213,17 @@ struct ActivityView: View {
         let csv = coordinator.exportActivityCSV(currentNetworkOnly: currentNetworkOnly)
         let name = "Hopwatch-Activity-\(Date().formatted(.iso8601.year().month().day())).csv"
         let type = UTType.commaSeparatedText
-        DiagnosticReportSharing.saveFile(content: csv, defaultName: name, contentType: type)
+        if case .saved(let url) = DiagnosticReportSharing.saveFile(content: csv, defaultName: name, contentType: type) {
+            withAnimation {
+                exportToast = "Saved \(url.lastPathComponent)"
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(2.5))
+                withAnimation {
+                    exportToast = nil
+                }
+            }
+        }
     }
 
     private func copyMarkdown() {

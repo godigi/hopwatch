@@ -126,3 +126,67 @@ assert_contains() {
   diag_has D1 || { echo "D1 did not fire for flaky DNS; rules: ${DIAG_RULE[*]}"; return 1; }
   ! diag_has D5 || { echo "D5 fired without primary failure"; return 1; }
 }
+
+@test "dns: D7 fires when SYS_RES answers dig but macOS lookup service returns empty" {
+  dns_baseline
+  . "$REPO/lib/dns.sh"
+  . "$REPO/lib/repairs.sh"
+  DNS_OK=0 DNS_LINES="" TARGET=""
+  scutil() { printf 'nameserver[0] : 1.1.1.1\n'; }
+  with_timeout() { shift; "$@"; }
+  dig() { printf '17.253.144.10\n'; }
+  dscacheutil() {
+    case "$*" in
+      *cloudflare.com*) return 0 ;;  # empty = mDNSResponder No Such Record
+      *) printf 'ip_address: 17.253.144.10\n' ;;
+    esac
+  }
+  dns_run >/dev/null
+  [ "$DNS_OK" -eq 1 ]
+  [ "$DNS_SYS_FAIL" -eq 1 ]
+  [ "$DNS_SYS_FAIL_NAMES" = "cloudflare.com" ]
+  diagnosis_run >/dev/null
+  diag_has D7 || { echo "D7 did not fire; rules: ${DIAG_RULE[*]}"; return 1; }
+  [ "$(diag_sev_for D7)" = "warn" ]
+  assert_contains "$(diag_text_for D7)" "cloudflare.com"
+  assert_contains "$(diag_text_for D7)" "mDNSResponder"
+  assert_contains "$REPAIR_OFFERS" "D7"$'\x1f'"restart-lookups"
+}
+
+@test "dns: D7 catches stale www.<TARGET> negative cache when user targets apex domain" {
+  dns_baseline
+  . "$REPO/lib/dns.sh"
+  DNS_OK=0 DNS_LINES="" TARGET="amazon.com"
+  scutil() { printf 'nameserver[0] : 100.100.100.100\n'; }
+  with_timeout() { shift; "$@"; }
+  dig() { printf '98.87.170.71\n'; }
+  dscacheutil() {
+    case "$*" in
+      *www.amazon.com*) return 0 ;;  # stale negative cache on www redirect target
+      *) printf 'ip_address: 98.87.170.71\n' ;;
+    esac
+  }
+  dns_run >/dev/null
+  [ "$DNS_SYS_FAIL" -eq 1 ]
+  [ "$DNS_SYS_FAIL_NAMES" = "www.amazon.com" ]
+  diagnosis_run >/dev/null
+  diag_has D7 || { echo "D7 did not fire for www.amazon.com; rules: ${DIAG_RULE[*]}"; return 1; }
+  assert_contains "$(diag_text_for D7)" "www.amazon.com"
+}
+
+@test "diagnosis: D7 stays silent when lookup service is healthy or suppressed by SOCK-1 / CP-1" {
+  dns_baseline
+  DNS_SYS_FAIL=0
+  diagnosis_run >/dev/null
+  ! diag_has D7 || { echo "D7 fired when DNS_SYS_FAIL=0"; return 1; }
+
+  dns_baseline
+  DNS_SYS_FAIL=1 DNS_SYS_FAIL_NAMES="www.amazon.com" DNS_LOCAL_FAIL=1
+  diagnosis_run >/dev/null
+  ! diag_has D7 || { echo "D7 fired alongside SOCK-1"; return 1; }
+
+  dns_baseline
+  DNS_SYS_FAIL=1 DNS_SYS_FAIL_NAMES="www.amazon.com" CAPTIVE_PORTAL=1 PUBLIC_OK=0
+  diagnosis_run >/dev/null
+  ! diag_has D7 || { echo "D7 fired alongside CP-1"; return 1; }
+}

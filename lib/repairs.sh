@@ -63,7 +63,7 @@ REPAIR_RS=$'\x1e'
 # lib/monitor.sh), so "open the sign-in page" and "detect the sign-in page"
 # can never point at different places. Defined in lib/common.sh.
 
-REPAIR_IDS="quit-app restart-mac open-sign-in reconnect-wifi"
+REPAIR_IDS="quit-app restart-mac open-sign-in reconnect-wifi restart-lookups"
 
 repair_known() {
   case " $REPAIR_IDS " in
@@ -110,6 +110,13 @@ repair_describe() {
       REPAIR_CONFIRM="Your Mac's Wi-Fi radio will be turned off and back on to prompt macOS to reconnect to your network. Nothing else on your Mac is changed."
       REPAIR_RECHECK=now
       REPAIR_IF_UNFIXED="Check that your Wi-Fi router is powered on, or open Wi-Fi settings to connect manually."
+      ;;
+    restart-lookups)
+      REPAIR_LABEL="Reset DNS Cache"
+      REPAIR_CONFIRM="Hopwatch will clear your Mac's local DNS cache and restart macOS's lookup service (mDNSResponder). Open connections are not affected, and nothing in your network settings is changed."
+      REPAIR_ADMIN=1
+      REPAIR_RECHECK=now
+      REPAIR_IF_UNFIXED="Toggle Wi-Fi off and back on, or restart this Mac. If only one website still fails, try a private browser window to rule out browser-cached DNS or an extension."
       ;;
     *) return 1 ;;
   esac
@@ -454,6 +461,34 @@ _repair_do_reconnect_wifi() {
   return 0
 }
 
+_repair_do_restart_lookups() {
+  local flush_cmd="/usr/bin/dscacheutil -flushcache"
+  local hup_cmd="/usr/bin/killall -HUP mDNSResponder"
+  local script="do shell script \"${flush_cmd} && ${hup_cmd}\" with administrator privileges"
+  REPAIR_RAN=("$flush_cmd" "$hup_cmd")
+  if [ "$REPAIR_DRY" -eq 1 ]; then
+    REPAIR_OK=1
+    REPAIR_MESSAGE="Would clear your Mac's DNS cache and restart the lookup service (mDNSResponder). Nothing was changed."
+    return 0
+  fi
+  local err rc
+  err="$(with_timeout 60 osascript -e "$script" 2>&1 >/dev/null)"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    REPAIR_OK=1
+    REPAIR_MESSAGE="Cleared your Mac's DNS cache and restarted macOS's lookup service (mDNSResponder)."
+  else
+    REPAIR_OK=0
+    case "$err" in
+      *-128*|*"User canceled"*|*"User cancelled"*)
+        REPAIR_MESSAGE="Password prompt was cancelled, so nothing was changed." ;;
+      *)
+        REPAIR_MESSAGE="Could not reset macOS's DNS cache${err:+: $(_repair_clean "$err")}. Toggle Wi-Fi off and on, or restart this Mac." ;;
+    esac
+  fi
+  return 0
+}
+
 # ── The CLI ──────────────────────────────────────────────────────────────
 
 # Where a repair that ran is recorded: the journal the recorder fills, and
@@ -478,10 +513,11 @@ repair_cli() {
   REPAIR_DRY="$dry"
   REPAIR_RAN=(); REPAIR_OK=0; REPAIR_MESSAGE=""
   case "$id" in
-    quit-app)       _repair_do_quit_app ;;
-    restart-mac)    _repair_do_restart_mac ;;
-    open-sign-in)   _repair_do_open_sign_in ;;
-    reconnect-wifi) _repair_do_reconnect_wifi ;;
+    quit-app)        _repair_do_quit_app ;;
+    restart-mac)     _repair_do_restart_mac ;;
+    open-sign-in)    _repair_do_open_sign_in ;;
+    reconnect-wifi)  _repair_do_reconnect_wifi ;;
+    restart-lookups) _repair_do_restart_lookups ;;
   esac
   ran=""
   for i in "${!REPAIR_RAN[@]}"; do ran+="${REPAIR_RAN[$i]}"$'\n'; done

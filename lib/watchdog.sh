@@ -186,9 +186,9 @@ watchdog_run() {
   [ -z "$cur_label" ] && cur_label="$WATCHER_LABEL"
   WATCHER_LAST_EXIT="$(launchctl list 2>/dev/null \
     | awk -v l="$cur_label" '$3 == l { print $2; exit }' || true)"
-  case "$WATCHER_LAST_EXIT" in
-    ''|*[!0-9-]*) WATCHER_LAST_EXIT="" ;;
-  esac
+  if ! [[ "$WATCHER_LAST_EXIT" =~ ^-?[0-9]+$ ]]; then
+    WATCHER_LAST_EXIT=""
+  fi
 
   local hb; hb="$(watchdog_heartbeat_path)"
   if [ -f "$hb" ]; then

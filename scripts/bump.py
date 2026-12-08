@@ -68,23 +68,40 @@ def get_commits_since_tag(tag: str | None) -> list[str]:
     return [line.strip() for line in output.splitlines() if line.strip()]
 
 
-def detect_bump_type(commits: list[str]) -> str:
-    """Analyze commit subjects to detect major, minor, or patch."""
+def get_commit_bodies_since_tag(tag: str | None) -> list[str]:
+    if tag:
+        cmd = ["git", "log", f"{tag}..HEAD", "--format=%B%x1e"]
+    else:
+        cmd = ["git", "log", "--format=%B%x1e"]
+    output = run_cmd(cmd, check=False)
+    if not output:
+        return []
+    return [entry.strip() for entry in output.split("\x1e") if entry.strip()]
+
+
+def detect_bump_type(commits: list[str], bodies: list[str] | None = None) -> str:
+    """Analyze commit subjects and optional full commit messages to detect major, minor, or patch."""
     has_breaking = False
     has_feature = False
     has_fix = False
 
-    for commit in commits:
-        parts = commit.split(" ", 1)
-        subject = parts[1] if len(parts) > 1 else commit
-
-        if "BREAKING CHANGE" in subject or re.search(r"^[a-zA-Z]+(\([^\)]+\))?!:", subject):
+    for body in (bodies or []):
+        if re.search(r"(?m)^BREAKING[ -]CHANGE:", body):
             has_breaking = True
             break
-        if re.match(r"^feat(\([^\)]+\))?:", subject, re.IGNORECASE):
-            has_feature = True
-        elif re.match(r"^fix(\([^\)]+\))?:", subject, re.IGNORECASE):
-            has_fix = True
+
+    if not has_breaking:
+        for commit in commits:
+            parts = commit.split(" ", 1)
+            subject = parts[1] if len(parts) > 1 else commit
+
+            if "BREAKING CHANGE" in subject or re.search(r"^[a-zA-Z]+(\([^\)]+\))?!:", subject):
+                has_breaking = True
+                break
+            if re.match(r"^feat(\([^\)]+\))?:", subject, re.IGNORECASE):
+                has_feature = True
+            elif re.match(r"^fix(\([^\)]+\))?:", subject, re.IGNORECASE):
+                has_fix = True
 
     if has_breaking:
         return "major"
@@ -265,7 +282,8 @@ def main() -> int:
 
     bump_type = args.type
     if bump_type == "auto":
-        bump_type = detect_bump_type(commits)
+        bodies = get_commit_bodies_since_tag(latest_tag)
+        bump_type = detect_bump_type(commits, bodies=bodies)
 
     next_version = calculate_next_version(current_version, bump_type)
     print(f"Bumping hopwatch: {current_version} -> {next_version} ({bump_type})")

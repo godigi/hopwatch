@@ -161,7 +161,11 @@ fi
 have_bash5() {
   local cand major
   for cand in /opt/homebrew/bin/bash /usr/local/bin/bash /opt/local/bin/bash; do
-    [ -x "$cand" ] && return 0
+    if [ -x "$cand" ]; then
+      # shellcheck disable=SC2016  # Evaluated inside the candidate bash subprocess.
+      major="$("$cand" -c 'printf "%s" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || printf '0')"
+      [ "${major:-0}" -ge 5 ] && return 0
+    fi
   done
   if cand="$(command -v bash 2>/dev/null)" && [ -x "$cand" ]; then
     # shellcheck disable=SC2016  # Evaluated inside the candidate bash subprocess.

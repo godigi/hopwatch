@@ -57,14 +57,17 @@ extension HopwatchCoordinator {
             latestSpeedTest = st
             latestSpeedTestAt = hydratedReport?.run.timestamp.flatMap { FastISO8601.parse($0) }
             latestSpeedTestNetwork = networkID
+            latestSpeedTestVPNActive = hydratedReport?.run.vpn.active
         } else if let speed = history.latestSpeedTest(for: networkID) {
             latestSpeedTest = RunSnapshot.Speedtest(downMbps: speed.down, upMbps: speed.up)
             latestSpeedTestAt = speed.date
             latestSpeedTestNetwork = networkID
+            latestSpeedTestVPNActive = nil
         } else {
             latestSpeedTest = nil
             latestSpeedTestAt = nil
             latestSpeedTestNetwork = nil
+            latestSpeedTestVPNActive = nil
         }
     }
 
@@ -173,7 +176,7 @@ extension HopwatchCoordinator {
         return nil
     }
 
-    private func runIsForNetwork(_ runNetwork: String?, live: String?) -> Bool {
+    func runIsForNetwork(_ runNetwork: String?, live: String?) -> Bool {
         guard let runNetwork, let live else { return false }
         if RunScope.isSameNetwork(run: runNetwork, live: live, canonical: history.canonicalID) {
             return true
@@ -224,10 +227,18 @@ extension HopwatchCoordinator {
         return (speed, latestSpeedTestAt)
     }
 
+    var currentSpeedTestVPNActive: Bool? {
+        guard currentSpeedTest != nil else { return nil }
+        return latestSpeedTestVPNActive
+    }
+
+    static let suitabilitySpeedWindow: TimeInterval = 1800
+
     var currentSuitabilitySpeed: RunSnapshot.Speedtest? {
         if let speed = freshNetworkRunSnapshot?.speedtest { return speed }
         guard let current = currentSpeedTest, let date = current.at,
-              Date().timeIntervalSince(date) <= SampleFreshness.window(cadenceS: liveSample?.status.cadenceS)
+              Date().timeIntervalSince(date) <= Self.suitabilitySpeedWindow,
+              connectionChangedAt.map({ date >= $0 }) ?? true
         else { return nil }
         return current.speed
     }

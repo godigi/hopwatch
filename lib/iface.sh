@@ -58,18 +58,32 @@ iface_run() {
   [ -z "$LOCAL_IP" ] && LOCAL_IP="$LINK_IP"
 
   if [ -z "$GATEWAY" ]; then
-    local _wifi_dev=""
+    local _wifi_dev="" _has_wifi=0 _pwr=""
     if type wifi_primary_device >/dev/null 2>&1; then
       _wifi_dev="$(wifi_primary_device "${HW_PORTS:-}")"
     fi
-    [ -n "$_wifi_dev" ] || _wifi_dev="en0"
-    local _pwr
-    _pwr="$(networksetup -getairportpower "$_wifi_dev" 2>/dev/null || true)"
-    if [[ "$_pwr" =~ :[[:space:]]*Off ]]; then
+    if [ -n "$_wifi_dev" ]; then
+      _has_wifi=1
+    elif [ -z "${HW_PORTS:-}" ]; then
+      _wifi_dev="en0"
+    fi
+    if [ -n "$_wifi_dev" ]; then
+      _pwr="$(networksetup -getairportpower "$_wifi_dev" 2>/dev/null || true)"
+      if [[ "$_pwr" =~ :[[:space:]]*(On|Off) ]]; then
+        _has_wifi=1
+      else
+        _has_wifi=0
+      fi
+    fi
+    if [ "$_has_wifi" -eq 1 ] && [[ "$_pwr" =~ :[[:space:]]*Off ]]; then
       OFFLINE_REASON="wifi-off"
     elif [ "${LINK_UP:-0}" -eq 0 ]; then
       if [ -z "$LINK_DEVICE" ] || [ "${LINK_STATUS:-}" = "inactive" ]; then
-        OFFLINE_REASON="wifi-not-joined"
+        if [ "$_has_wifi" -eq 1 ]; then
+          OFFLINE_REASON="wifi-not-joined"
+        else
+          OFFLINE_REASON="no-link"
+        fi
       elif [ "${LINK_SELF_ASSIGNED:-0}" -eq 1 ]; then
         OFFLINE_REASON="self-assigned"
       else

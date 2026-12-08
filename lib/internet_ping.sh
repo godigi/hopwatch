@@ -66,9 +66,11 @@ internet_ping_run() {
   # (~2 s) rather than two. Temp files rather than command substitution
   # because this function is itself already inside a launch_parallel
   # subshell, where setvar is the only channel back to the orchestrator.
-  local tmp_a tmp_b
-  tmp_a="$(mktemp -t netdiag-ping-a)"
-  tmp_b="$(mktemp -t netdiag-ping-b)"
+  local ping_tmp tmp_a tmp_b
+  netdiag_mktemp_dir netdiag-ping || { warn "Internet ping scratch directory unavailable — skipping."; return 0; }
+  ping_tmp="$NETDIAG_TMP_DIR"
+  tmp_a="$ping_tmp/a"
+  tmp_b="$ping_tmp/b"
   # No -t. On macOS, ping's -t is a deadline for the WHOLE run, not a
   # per-packet TTL — see the header comment. with_timeout provides the
   # outer bound instead, generously, so it only ever fires on a genuinely
@@ -99,15 +101,20 @@ internet_ping_run() {
   INET_LOSS_ALT="${parsed%%|*}"
   INET_RTT_AVG_ALT="$(printf '%s' "$parsed" | cut -d'|' -f2)"
 
-  rm -f "$tmp_a" "$tmp_b"
+  rm -rf "$ping_tmp"
+  netdiag_tmp_forget "$ping_tmp"
 
   if [ -n "$INET_RTT_AVG" ]; then
     info "Round-trip to ${INET_TARGET}: ${INET_RTT_AVG} ms avg · ±${INET_RTT_JITTER:-?} ms jitter · ${INET_LOSS:-?}% loss"
+  elif [ -n "$INET_LOSS" ]; then
+    warn "Round-trip to ${INET_TARGET}: ${INET_LOSS}% loss (no replies)"
   else
     warn "ping to ${INET_TARGET} returned no summary — internet-side loss unknown for this target."
   fi
   if [ -n "$INET_RTT_AVG_ALT" ]; then
     info "Round-trip to ${INET_TARGET_ALT}: ${INET_RTT_AVG_ALT} ms avg · ${INET_LOSS_ALT:-?}% loss"
+  elif [ -n "$INET_LOSS_ALT" ]; then
+    warn "Round-trip to ${INET_TARGET_ALT}: ${INET_LOSS_ALT}% loss (no replies)"
   else
     warn "ping to ${INET_TARGET_ALT} returned no summary — internet-side loss unknown for this target."
   fi

@@ -351,7 +351,16 @@ enum NetworkHistoryStore {
             }
         }
 
-        let currentLoss = snapshot.gateway.lossPct
+        let filtering = EffectiveLoss.filtering(
+            icmpFilteredFlag: false,
+            ruleIDs: snapshot.diagnosis.compactMap(\.rule)
+        )
+        let currentLoss = EffectiveLoss.compute(
+            internetLoss: snapshot.internetLatency.lossPct,
+            gatewayLoss: snapshot.gateway.lossPct,
+            filtering: filtering,
+            hasRecentRoam: false
+        )
         let baseLoss = 0.0
         var verdictLoss: NetworkComparison.MetricVerdict = .normal
         if let curLoss = currentLoss, curLoss > 2.0 {
@@ -406,7 +415,13 @@ enum NetworkHistoryStore {
             }
         }
 
-        let currentLoss = sample.gateway.lossPct
+        let filtering = EffectiveLoss.filtering(sample: sample)
+        let currentLoss = EffectiveLoss.compute(
+            internetLoss: sample.internet.lossPct,
+            gatewayLoss: sample.gateway.lossPct,
+            filtering: filtering,
+            hasRecentRoam: false
+        )
         let baseLoss = 0.0
         var verdictLoss: NetworkComparison.MetricVerdict = .normal
         if let curLoss = currentLoss, curLoss > 2.0 {

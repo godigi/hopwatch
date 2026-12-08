@@ -155,7 +155,7 @@ def require_env_int(name):
 
 
 def _parse_ts(value):
-    """A journal timestamp as an aware datetime, or None if unusable.
+    """A journal timestamp as an aware UTC datetime, or None if unusable.
 
     Unparseable is not an error: a truncated final line (the recorder
     killed mid-write) should cost one event, not the whole answer.
@@ -164,10 +164,26 @@ def _parse_ts(value):
         return None
     try:
         if value.endswith("Z"):
-            return datetime.fromisoformat(value[:-1] + "+00:00")
-        return datetime.fromisoformat(value)
+            dt = datetime.fromisoformat(value[:-1] + "+00:00")
+        else:
+            dt = datetime.fromisoformat(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
     except (ValueError, TypeError):
         return None
+
+
+def _hashable(value):
+    if isinstance(value, (str, int, float, bool, type(None))):
+        return value
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _seq_int(value) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return 0
 
 
 def load(paths):
@@ -190,7 +206,7 @@ def load(paths):
         if not path or not Path(path).is_file():
             continue
         try:
-            with open(path, encoding="utf-8") as handle:
+            with open(path, encoding="utf-8", errors="replace") as handle:
                 for line in handle:
                     line = line.strip()
                     if not line:
@@ -201,8 +217,13 @@ def load(paths):
                         continue
                     if not isinstance(row, dict):
                         continue
-                    key = (row.get("t"), row.get("seq"), row.get("kind"),
-                           row.get("from"), row.get("to"))
+                    key = (
+                        _hashable(row.get("t")),
+                        _hashable(row.get("seq")),
+                        _hashable(row.get("kind")),
+                        _hashable(row.get("from")),
+                        _hashable(row.get("to")),
+                    )
                     if key in seen:
                         continue
                     seen.add(key)
@@ -211,7 +232,7 @@ def load(paths):
         except OSError:
             continue
     rows.sort(key=lambda r: (r["_at"] or datetime.min.replace(
-        tzinfo=timezone.utc), r.get("seq") or 0))
+        tzinfo=timezone.utc), _seq_int(r.get("seq"))))
     return rows
 
 
@@ -305,9 +326,12 @@ def fold_identity(rows, hold_s):
         _refile(rows[i], rows[j].get("network"), rows[j].get("network_label"))
     for i in deferred:
         owners = claims.get(canon[i], set())
-        if len(owners) == 1:
-            raw, label = spelling[next(iter(owners))]
-            _refile(rows[i], raw, label)
+        neighbor = prev_strong[i] if prev_strong[i] is not None else next_strong[i]
+        if len(owners) == 1 and neighbor is not None:
+            owner = next(iter(owners))
+            if owner == canon[neighbor]:
+                raw, label = spelling[owner]
+                _refile(rows[i], raw, label)
     return rows
 
 
@@ -426,6 +450,10 @@ def episodes(rows, bridge_s):
                 open_eps[key]["ongoing"] = False
                 close(key, at, "network-changed")
                 moved.add(key)
+            # Also finalize restart-bridging candidates for networks we have
+            # left so returning hours later cannot reopen an old outage.
+            for key in [k for k in candidates if _left_behind(k[0], network)]:
+                stop_bridging(key)
 
         if kind == "rule-fired" and row.get("to"):
             key = (network, row["to"])

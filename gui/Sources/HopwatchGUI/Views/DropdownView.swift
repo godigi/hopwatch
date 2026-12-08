@@ -402,16 +402,36 @@ struct DropdownView: View {
             )
         case .watching(let sev):
             let isCritical = sev == .critical
-            MenuStatusHeroView(
-                iconName: isCritical ? "exclamationmark.triangle.fill" : "exclamationmark.triangle",
-                iconTint: isCritical ? .red : Theme.ColorToken.amber,
-                iconBackground: isCritical ? Color.red.opacity(0.12) : Theme.ColorToken.amberWash,
-                headline: isCritical ? "Connection is unstable" : "Connection needs attention",
-                subtitle: coordinator.headline.isEmpty
-                    ? (isCritical ? "Confirming before notifying you…" : "Will alert if this keeps up.")
-                    : coordinator.headline,
-                backgroundActivityText: backgroundInvestigatingNote
-            )
+            if isCaptivePortalActive {
+                let portalSubtitle: String = {
+                    var text = "This network requires you to sign in before you can access the internet."
+                    if coordinator.hasCustomDNS {
+                        text += "\nCustom DNS is configured; if the portal doesn't open, your custom DNS may be blocking it."
+                    }
+                    return text
+                }()
+                MenuStatusHeroView(
+                    iconName: "lock.shield",
+                    iconTint: Theme.ColorToken.amber,
+                    iconBackground: Theme.ColorToken.amberWash,
+                    headline: coordinator.wifiDisplayName.map { "Sign in to \($0)" } ?? "Sign in to Wi-Fi network",
+                    subtitle: portalSubtitle,
+                    backgroundActivityText: backgroundInvestigatingNote,
+                    actionTitle: "Open Sign-In Page",
+                    onAction: { coordinator.openPortalPage() }
+                )
+            } else {
+                MenuStatusHeroView(
+                    iconName: isCritical ? "exclamationmark.triangle.fill" : "exclamationmark.triangle",
+                    iconTint: isCritical ? .red : Theme.ColorToken.amber,
+                    iconBackground: isCritical ? Color.red.opacity(0.12) : Theme.ColorToken.amberWash,
+                    headline: isCritical ? "Connection is unstable" : "Connection needs attention",
+                    subtitle: coordinator.headline.isEmpty
+                        ? (isCritical ? "Confirming before notifying you…" : "Will alert if this keeps up.")
+                        : coordinator.headline,
+                    backgroundActivityText: backgroundInvestigatingNote
+                )
+            }
         case .alerted(let alert):
             let isCritical = alert.severityRank >= 3
             let isCaptive = isCaptivePortalAlert(alert)
@@ -451,42 +471,78 @@ struct DropdownView: View {
                 iconTint: Theme.ColorToken.amber,
                 iconBackground: Theme.ColorToken.amberWash,
                 headline: StaleSampleCopy.headline,
-                subtitle: StaleSampleCopy.subtitle
+                subtitle: StaleSampleCopy.subtitle,
+                actionTitle: "Restart Monitor",
+                onAction: { coordinator.monitor.restart() }
             )
         case .checking:
+            let hasLiveReading = coordinator.liveSample != nil
+            let isNewNetworkSettling = hasLiveReading
+                && coordinator.isSettling
+                && coordinator.arrivalState == .unchecked
+                && Defaults.scanOnNewNetwork
+            let checkingHeadline: String = {
+                if isNewNetworkSettling {
+                    return coordinator.wifiDisplayName.map { "Connected to \($0)" } ?? "Connected to new network"
+                }
+                if hasLiveReading && coordinator.isSettling {
+                    return "Stabilizing connection…"
+                }
+                return "Checking connection…"
+            }()
+            let checkingSubtitle: String = {
+                if isNewNetworkSettling {
+                    return "Stabilizing connection before running initial check…"
+                }
+                if hasLiveReading && coordinator.isSettling {
+                    return coordinator.wifiDisplayName.map { "Confirming steady readings on \($0)" }
+                        ?? "Confirming steady router and internet readings"
+                }
+                return "Waiting for a live router and internet reading"
+            }()
             MenuStatusHeroView(
                 iconName: "circle.dashed",
                 iconTint: Theme.ColorToken.blue,
-                iconBackground: Theme.ColorToken.neutralWash,
-                headline: "Checking connection…",
-                subtitle: "Waiting for a live router and internet reading",
+                iconBackground: Theme.ColorToken.blueWash,
+                headline: checkingHeadline,
+                subtitle: checkingSubtitle,
                 isChecking: true
             )
         case .testing:
-            MenuStatusHeroView(
-                iconName: "circle.dashed",
-                iconTint: Theme.ColorToken.blue,
-                iconBackground: Theme.ColorToken.neutralWash,
-                headline: coordinator.isSpeedTestOnly ? "Running speed test…" : "Running full check…",
-                subtitle: coordinator.activeScanProgressSubtitle ?? "Pinging route and checking services…",
-                isChecking: true
+            MenuCheckProgressHeroView(
+                headline: coordinator.isSpeedTestOnly ? "Running speed test" : "Running full check",
+                eyebrow: nil,
+                snapshot: ScanProgressSummary.snapshot(
+                    from: coordinator.progress,
+                    isWiFi: coordinator.linkIsWiFi,
+                    isSpeedTestOnly: coordinator.isSpeedTestOnly
+                )
             )
         case .arrived:
-            MenuStatusHeroView(
-                iconName: "circle.dashed",
-                iconTint: Theme.ColorToken.blue,
-                iconBackground: Theme.ColorToken.neutralWash,
-                headline: coordinator.wifiDisplayName.map { "Checking new network: \($0)" } ?? "Checking new network",
-                subtitle: coordinator.activeScanProgressSubtitle ?? "Pinging route and checking services…",
-                isChecking: true
+            MenuCheckProgressHeroView(
+                headline: coordinator.wifiDisplayName ?? "Checking new network",
+                eyebrow: coordinator.wifiDisplayName != nil ? "New network check" : nil,
+                snapshot: ScanProgressSummary.snapshot(
+                    from: coordinator.progress,
+                    isWiFi: coordinator.linkIsWiFi,
+                    isSpeedTestOnly: false
+                )
             )
         case .paused(let reason):
+            let friendlyReason: String = {
+                guard let reason, !reason.isEmpty, reason.lowercased() != "user" else {
+                    return "Live background checks are paused."
+                }
+                return "Paused (\(reason))."
+            }()
             MenuStatusHeroView(
                 iconName: "pause.circle.fill",
                 iconTint: Theme.ColorToken.muted,
                 iconBackground: Theme.ColorToken.neutralWash,
                 headline: "Monitoring paused",
-                subtitle: reason ?? "Monitoring is currently paused"
+                subtitle: friendlyReason,
+                actionTitle: !appSettings.monitoringEnabled ? "Resume Monitoring" : nil,
+                onAction: !appSettings.monitoringEnabled ? { toggleMonitoring() } : nil
             )
         case .skewed(let msg):
             MenuStatusHeroView(
@@ -497,6 +553,13 @@ struct DropdownView: View {
                 subtitle: msg
             )
         }
+    }
+
+    private var isCaptivePortalActive: Bool {
+        coordinator.liveSample?.publicInfo.captivePortal == true
+            || (coordinator.liveSample?.status.rules.contains("CP-1") ?? false)
+            || coordinator.alerts.active["captive-portal"] != nil
+            || coordinator.isSystemCaptiveActive()
     }
 
     private func isCaptivePortalAlert(_ alert: StageResolver.AlertSnapshot) -> Bool {
@@ -682,10 +745,11 @@ struct DropdownView: View {
             secondLinkLabel: !linkUp ? "" : "Broadband",
             wifiWarning: !linkDown && isWiFi && isWifiSignalWeak,
             isWifiLaggy: !linkDown && isWiFi && isWifiLaggy,
+            macStatusKnown: coordinator.liveSample != nil && !coordinator.latestSampleIsStale,
             routerAdminURL: linkDown ? nil : routerAdminURL,
             routerAdminAvailable: !linkDown && coordinator.routerAdminAvailable,
             jitterLabel: jitterLabel,
-            jitterMs: linkDown ? nil : currentJitter,
+            jitterMs: (linkDown || (isCaptivePortalActive && coordinator.liveSample?.internet.rttAvgMs == nil)) ? nil : currentJitter,
             jitterWarn: isJitterWarning,
             jitterDescription: jitterDescriptionText,
             linkDown: linkDown,
@@ -697,9 +761,7 @@ struct DropdownView: View {
             cadenceText: coordinator.latestSampleIsStale
                 ? "Not reporting"
                 : (coordinator.isScanning
-                   ? (coordinator.isArrivalCheck
-                      ? "Testing new network"
-                      : (coordinator.isBackgroundInvestigating ? "Investigating issue" : "Check in progress"))
+                   ? (coordinator.isBackgroundInvestigating ? "Investigating issue" : "Paused during check")
                    : (coordinator.monitor.isPaused(besides: HopwatchCoordinator.scanPauseReason) || !appSettings.monitoringEnabled
                       ? "Monitoring paused"
                       : (coordinator.monitor.isRunning
@@ -858,6 +920,9 @@ struct DropdownView: View {
         if linkDown { return NoLinkCopy.nodeDetail }
         if isMonitoringPaused { return "Paused" }
         if coordinator.latestSampleIsStale { return StaleSampleCopy.unknownValue }
+        if isCaptivePortalActive && coordinator.liveSample?.internet.rttAvgMs == nil {
+            return "Sign-in required"
+        }
         guard currentJitter != nil else { return "Checking…" }
         if isJitterWarning {
             return "Uneven response times"
@@ -923,6 +988,7 @@ struct DropdownView: View {
             meta: speedMetaText,
             isScanning: coordinator.isScanning,
             isSpeedTesting: coordinator.isSpeedTesting,
+            isDisabled: linkDown || isCaptivePortalActive,
             speedProgress: coordinator.progress.speed,
             onRunSpeedTest: { coordinator.runSpeedTest(reason: "dropdown speed test") },
             onCancelSpeedTest: { coordinator.cancelScan() }
@@ -934,7 +1000,14 @@ struct DropdownView: View {
             if linkDown {
                 return "\(age) · before outage"
             }
-            return vpnActive ? "\(age) · before VPN" : age
+            if vpnActive {
+                if coordinator.currentSpeedTestVPNActive == false {
+                    return "\(age) · before VPN"
+                } else if coordinator.currentSpeedTestVPNActive == true {
+                    return "\(age) · via VPN"
+                }
+            }
+            return age
         }
         return "not tested yet"
     }
@@ -954,9 +1027,24 @@ struct DropdownView: View {
 
     // MARK: - 8. Actions Section
 
+    private var shouldShowSupportTicketButton: Bool {
+        guard coordinator.currentHealth == .warning || coordinator.currentHealth == .critical else {
+            return false
+        }
+        if stage == .notReporting || isCaptivePortalActive { return false }
+        if linkDown {
+            let reason = coordinator.liveSample?.link.offline?.reason
+                ?? coordinator.monitor.latest?.link.offline?.reason
+            if reason == "wifi-off" || reason == "wifi-not-joined" {
+                return false
+            }
+        }
+        return true
+    }
+
     private var actionsSection: some View {
         VStack(spacing: 8) {
-            if coordinator.currentHealth == .warning || coordinator.currentHealth == .critical {
+            if shouldShowSupportTicketButton {
                 Button(action: { copySupportSummary() }) {
                     HStack(spacing: 6) {
                         Image(systemName: "doc.on.clipboard")
@@ -979,6 +1067,7 @@ struct DropdownView: View {
 
             MenuActionsView(
                 isScanning: coordinator.isScanning,
+                isLinkDown: linkDown,
                 onOpenDashboard: { openDashboard() },
                 onRunFullCheck: { coordinator.runFullCheck() },
                 onCancelScan: { coordinator.cancelScan() }
@@ -1135,9 +1224,9 @@ struct DropdownView: View {
     private func copySupportSummary() {
         let text: String
         let sampleCandidate = coordinator.liveSample ?? coordinator.monitor.latest
-        let snapshotCandidate = coordinator.currentRunResult?.snapshot
-            ?? coordinator.latestRun?.snapshot
-            ?? coordinator.hydratedReport?.run
+        // Strictly scope fallback snapshot to the current network so a report
+        // from a previous network can never bleed into the current one.
+        let snapshotCandidate = coordinator.currentNetworkRun?.snapshot
         let owned = coordinator.isCurrentNetworkOwned
         let activeAlert: StageResolver.AlertSnapshot? = {
             if case .alerted(let stageAlert) = stage {

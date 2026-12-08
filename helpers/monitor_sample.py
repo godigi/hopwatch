@@ -24,10 +24,13 @@ Conventions match the full schema:
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import math
 import os
 import sys
+import tempfile
 
 # Lazily resolved rule ID -> catalog title ("G2" -> "Router dropping packets"),
 # so a rule-fired/rule-cleared summary speaks the same plain-English name the
@@ -515,35 +518,53 @@ def _journal_append(sample: dict, changes: list[dict]) -> None:
         return
 
     try:
-        with open(path, "a", encoding="utf-8") as handle:
-            for line in lines:
-                handle.write(json.dumps(line, separators=(",", ":"),
-                                        default=str) + "\n")
-    except OSError:
+        with _journal_lock(path):
+            _journal_append_locked(path, lines)
+            # Trim once per process, not once per sample: a recorder that runs
+            # for weeks would otherwise re-read the whole file every ten
+            # seconds to answer a question that changes once a month.
+            if _env("SEQ") == "1":
+                _journal_prune_locked(path)
+    except (OSError, ValueError):
         return
 
-    # Trim once per process, not once per sample: a recorder that runs for
-    # weeks would otherwise re-read the whole file every ten seconds to
-    # answer a question that changes once a month.
-    if _env("SEQ") == "1":
-        _journal_prune(path)
+
+@contextlib.contextmanager
+def _journal_lock(path: str):
+    """Advisory flock on a sibling lockfile so appends and atomic prunes
+    across monitor restarts and repair_emit.py never race or lose lines."""
+    lock_path = path + ".lock"
+    handle = None
+    try:
+        handle = open(lock_path, "a+", encoding="utf-8")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        if handle is not None:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                handle.close()
+            except OSError:
+                pass
 
 
-def _journal_prune(path: str) -> None:
+def _journal_append_locked(path: str, lines: list[dict]) -> None:
+    with open(path, "a", encoding="utf-8") as handle:
+        for line in lines:
+            handle.write(json.dumps(line, separators=(",", ":"),
+                                    default=str) + "\n")
+        handle.flush()
+
+
+def _journal_prune_locked(path: str) -> None:
     """Roll the oldest lines into `<journal>-archive.jsonl` past the cap.
 
-    Rolls rather than deletes, for the reason lib/output.sh's prune_history
-    gives about the run store: the whole value of this file is depth, the
-    first lines to go are always the oldest, and "the retention policy
-    quietly ate your history" is the failure the feature exists to prevent.
-
-    No lock, unlike prune_history. That is a real assumption and worth
-    stating: the recorder is a singleton, and two monitors journaling to
-    one path is a configuration this does not defend against. The cost if
-    it happens is duplicated lines, never lost ones — the archive is
-    appended before the live file is truncated, so a crash between the two
-    duplicates rather than drops, and helpers/events.py dedupes on
-    (timestamp, seq, kind, from, to) for exactly that reason.
+    Rolls rather than deletes, and swaps the live file atomically via a
+    same-directory temp file + os.replace() while holding the journal lock
+    so a kill/crash or concurrent repair_emit append can never wipe lines.
     """
     try:
         keep = int(os.environ.get("NETDIAG_KEEP_EVENTS", "5000"))
@@ -552,9 +573,9 @@ def _journal_prune(path: str) -> None:
     if keep <= 0:
         return
     try:
-        with open(path, encoding="utf-8") as handle:
+        with open(path, encoding="utf-8", errors="replace") as handle:
             lines = handle.readlines()
-    except OSError:
+    except (OSError, ValueError):
         return
     # Same hysteresis as prune_history: trimming the moment the cap is
     # crossed rewrites the file on almost every start for no benefit.
@@ -562,12 +583,41 @@ def _journal_prune(path: str) -> None:
         return
     head, tail = lines[:-keep], lines[-keep:]
     archive = (path[:-6] if path.endswith(".jsonl") else path) + "-archive.jsonl"
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    tmp_path = None
     try:
         with open(archive, "a", encoding="utf-8") as handle:
             handle.writelines(head)
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.writelines(tail)
-    except OSError:
+            handle.flush()
+            os.fsync(handle.fileno())
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=parent,
+            prefix=".events-prune-",
+            delete=False,
+        ) as tmp:
+            tmp_path = tmp.name
+            tmp.writelines(tail)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    except (OSError, ValueError):
+        return
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _journal_prune(path: str) -> None:
+    try:
+        with _journal_lock(path):
+            _journal_prune_locked(path)
+    except (OSError, ValueError):
         return
 
 

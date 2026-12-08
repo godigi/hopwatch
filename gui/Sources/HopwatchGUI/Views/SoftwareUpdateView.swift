@@ -13,83 +13,135 @@ struct SoftwareUpdateView: View {
     var explicitRelease: GitHubRelease?
     var onDismiss: (() -> Void)?
 
-    @State private var autoInstallUpdates: Bool = Defaults.autoDownloadAndInstallUpdates
-
-    private var activeRelease: GitHubRelease {
-        if let explicitRelease {
-            return explicitRelease
-        }
-        if let available = coordinator.updateChecker.availableRelease {
-            return available
-        }
-        // Fallback for preview or harness testing
-        return GitHubRelease(
-            tagName: "v\(Defaults.appVersion)",
-            name: "Hopwatch \(Defaults.appVersion)",
-            body: """
-            - Fixed taskbar icons not updating after an app's icon is changed in Finder.
-            - Fixed pinned network cards flickering while being reordered.
-            - Filtered non-urgent background advisories out of the mini menu status bar.
-            - Enhanced 3-hop router attribution when ICMP ping is filtered.
-            - Streamlined background update caching and instant restart.
-            """,
-            htmlUrl: URL(string: "https://github.com/godigi/hopwatch/releases"),
-            publishedAt: nil,
-            assets: []
-        )
+    private var activeRelease: GitHubRelease? {
+        explicitRelease ?? coordinator.updateChecker.availableRelease
     }
 
     private var currentVersion: String {
         Defaults.appVersion
     }
 
-    private var availableVersion: String {
-        activeRelease.cleanVersion
-    }
-
-    private var bullets: [String] {
-        activeRelease.releaseBulletPoints
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            headerRow
+            if let release = activeRelease {
+                headerRow(for: release)
 
-            releaseNotesCard
+                releaseNotesCard(for: release)
 
-            automaticUpdatesToggle
+                automaticUpdatesToggle
 
-            if let error = coordinator.updateChecker.errorMessage {
-                HStack(spacing: 6) {
+                if let error = coordinator.updateChecker.errorMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.red)
+                            .font(.system(size: 11))
+                        Text(error)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.red)
+                        Spacer()
+                        Button("Download Page") {
+                            coordinator.updateChecker.openReleasePage()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
+                buttonRow(for: release)
+            } else {
+                upToDateView
+            }
+        }
+        .padding(22)
+        .frame(width: 530)
+        .background(Color(NSColor.windowBackgroundColor))
+        .onDisappear {
+            onDismiss?()
+        }
+    }
+
+    // MARK: - Up-to-date Fallback (no available release)
+
+    private var upToDateView: some View {
+        let checker = coordinator.updateChecker
+        let hasError = checker.errorMessage != nil
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 16) {
+                AppBrandMark(size: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1.5)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(checker.isChecking
+                         ? "Checking for updates…"
+                         : (hasError ? "Couldn’t check for updates" : "You’re up to date!"))
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Theme.ColorToken.ink)
+
+                    Text(checker.isChecking
+                         ? "Checking GitHub for a newer release of Hopwatch."
+                         : (hasError
+                            ? "Check your internet connection and try again, or open the releases page."
+                            : "Hopwatch \(currentVersion) is currently the newest version available."))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.ColorToken.muted)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if let error = checker.errorMessage {
+                HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(Color.red)
                         .font(.system(size: 11))
                     Text(error)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Color.red)
+                    Spacer()
+                    Button("Download Page") {
+                        checker.openReleasePage()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
 
-            buttonRow
-        }
-        .padding(22)
-        .frame(width: 530)
-        .background(Color(NSColor.windowBackgroundColor))
-        .onAppear {
-            autoInstallUpdates = Defaults.autoDownloadAndInstallUpdates
-        }
-        .onDisappear {
-            onDismiss?()
-        }
-        .onChange(of: autoInstallUpdates) { _, newValue in
-            Defaults.autoDownloadAndInstallUpdates = newValue
+            HStack(spacing: 12) {
+                Button("Check Again") {
+                    coordinator.updateChecker.checkForUpdates(manual: true)
+                }
+                .buttonStyle(.bordered)
+                .disabled(coordinator.updateChecker.isChecking)
+
+                Spacer()
+
+                Button("Close") {
+                    closeWindow()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.ColorToken.blue)
+                .keyboardShortcut(.defaultAction)
+            }
         }
     }
 
     // MARK: - 1. Header (Icon + Title + Subtitle)
 
-    private var headerRow: some View {
-        HStack(alignment: .top, spacing: 16) {
+    private func headerRow(for release: GitHubRelease) -> some View {
+        let checker = coordinator.updateChecker
+        let version = release.cleanVersion
+        let subtitle: String = {
+            if checker.isDownloading {
+                return "Preparing Hopwatch \(version) (you currently have \(currentVersion))."
+            }
+            if checker.isPreloaded {
+                return "Hopwatch \(version) is downloaded and ready to install—you have \(currentVersion). Restart Hopwatch to finish updating."
+            }
+            return "Hopwatch \(version) is now available—you have \(currentVersion). Would you like to download and install it now?"
+        }()
+
+        return HStack(alignment: .top, spacing: 16) {
             AppBrandMark(size: 52)
                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1.5)
@@ -99,7 +151,7 @@ struct SoftwareUpdateView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Theme.ColorToken.ink)
 
-                Text("Hopwatch \(availableVersion) is now available—you have \(currentVersion). Would you like to download it now?")
+                Text(subtitle)
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.ColorToken.muted)
                     .lineSpacing(2)
@@ -110,9 +162,10 @@ struct SoftwareUpdateView: View {
 
     // MARK: - 2. Release Notes Inset Card
 
-    private var releaseNotesCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("What’s new in \(availableVersion)")
+    private func releaseNotesCard(for release: GitHubRelease) -> some View {
+        let bullets = release.releaseBulletPoints
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("What’s new in \(release.cleanVersion)")
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(Theme.ColorToken.ink)
 
@@ -151,7 +204,13 @@ struct SoftwareUpdateView: View {
     // MARK: - 3. Checkbox Option
 
     private var automaticUpdatesToggle: some View {
-        Toggle("Automatically download updates in the background", isOn: $autoInstallUpdates)
+        Toggle(
+            "Automatically download updates in the background",
+            isOn: Binding(
+                get: { coordinator.appSettings.autoDownloadAndInstallUpdates },
+                set: { coordinator.appSettings.autoDownloadAndInstallUpdates = $0 }
+            )
+        )
             .toggleStyle(.checkbox)
             .font(.system(size: 12))
             .foregroundStyle(Theme.ColorToken.ink)
@@ -159,22 +218,33 @@ struct SoftwareUpdateView: View {
 
     // MARK: - 4. Action Buttons
 
-    private var buttonRow: some View {
-        HStack(spacing: 12) {
+    private func buttonRow(for release: GitHubRelease) -> some View {
+        let isDownloading = coordinator.updateChecker.isDownloading
+        return HStack(spacing: 12) {
             Button("Skip This Version") {
-                skipVersion()
+                skipVersion(release.cleanVersion)
             }
             .buttonStyle(.bordered)
             .controlSize(.regular)
+            .disabled(isDownloading)
 
             Spacer()
 
-            Button("Remind Me Later") {
-                closeWindow()
+            if isDownloading {
+                Button("Cancel") {
+                    coordinator.updateChecker.cancelInstall()
+                }
+                .buttonStyle(.bordered)
+                .keyboardShortcut(.cancelAction)
+                .controlSize(.regular)
+            } else {
+                Button("Remind Me Later") {
+                    closeWindow()
+                }
+                .buttonStyle(.bordered)
+                .keyboardShortcut(.cancelAction)
+                .controlSize(.regular)
             }
-            .buttonStyle(.bordered)
-            .keyboardShortcut(.cancelAction)
-            .controlSize(.regular)
 
             installActionButton
         }
@@ -191,7 +261,7 @@ struct SoftwareUpdateView: View {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Downloading \(Int(checker.downloadProgress * 100))%…")
+                    Text(downloadingActionLabel(checker: checker))
                 }
             } else if checker.isPreloaded {
                 Text("Restart & Install")
@@ -206,10 +276,18 @@ struct SoftwareUpdateView: View {
         .disabled(checker.isDownloading)
     }
 
+    private func downloadingActionLabel(checker: UpdateChecker) -> String {
+        let status = checker.statusMessage
+        if !status.isEmpty && !status.localizedCaseInsensitiveContains("downloading") {
+            return status
+        }
+        return "Downloading \(Int(checker.downloadProgress * 100))%…"
+    }
+
     // MARK: - Actions
 
-    private func skipVersion() {
-        coordinator.updateChecker.skipVersion(availableVersion)
+    private func skipVersion(_ version: String) {
+        coordinator.updateChecker.skipVersion(version)
         closeWindow()
     }
 

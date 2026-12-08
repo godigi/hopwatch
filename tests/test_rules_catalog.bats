@@ -390,14 +390,14 @@ assert len(ids) == len(set(ids)), sorted(set(x for x in ids if ids.count(x) > 1)
 
   run "$NETDIAG" --rules-catalog
   [ "$status" -eq 0 ]
-  # Documented exclusion the other way round: W5 is RETIRED. No call site
-  # emits it (asserted in its own test below) but the entry stays so a
-  # stored run that recorded it can still be titled. Narrowing this list is
-  # fine; growing it needs the same justification W5 has.
+  # Documented exclusion the other way round: W5 and NAT-1 are RETIRED. No
+  # call site emits them (asserted in their own tests below) but the entries
+  # stay so a stored run that recorded them can still be titled. Narrowing this
+  # list is fine; growing it needs the same justification W5 has.
   local catalog_ids
   catalog_ids="$(printf '%s' "$output" | python3 -c '
 import json, sys
-RETIRED = {"W5"}
+RETIRED = {"W5", "NAT-1"}
 d = json.load(sys.stdin)
 print("\n".join(sorted(r["id"] for r in d["rules"] if r["id"] not in RETIRED)))
 ')"
@@ -442,6 +442,25 @@ assert len(w5) == 1, w5
 assert 'retired' in w5[0]['title'].lower(), w5[0]['title']
 assert 'retired' in w5[0]['blurb'].lower(), w5[0]['blurb']
 assert 'G2' in w5[0]['title'], w5[0]['title']
+"
+}
+
+@test "NAT-1 is retired: still in the catalog for old runs, but no call site emits it" {
+  local q="['\"]"
+  run grep -hE "(add_diag|_mon_add_rule)[[:space:]]+${q}?(critical|warn|info)${q}?[[:space:]]+${q}?NAT-1${q}?([[:space:]]|$)" \
+    "$REPO/bin/hopwatch" "$REPO"/lib/*.sh
+  [ "$status" -ne 0 ]
+  run "$NETDIAG" --rules-catalog
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+nat1 = [r for r in d['rules'] if r['id'] == 'NAT-1']
+assert len(nat1) == 1, nat1
+assert 'retired' in nat1[0]['title'].lower(), nat1[0]['title']
+assert 'retired' in nat1[0]['blurb'].lower(), nat1[0]['blurb']
+assert nat1[0]['severity'] == 'info', nat1[0]['severity']
+assert 'impacts' not in nat1[0], nat1[0]
 "
 }
 

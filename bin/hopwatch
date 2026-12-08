@@ -24,7 +24,11 @@
 if [ -z "${BASH_VERSION:-}" ] || [ "${BASH_VERSINFO[0]:-0}" -lt 5 ]; then
   for _cand in /opt/homebrew/bin/bash /usr/local/bin/bash /opt/local/bin/bash; do
     if [ -x "$_cand" ]; then
-      exec "$_cand" "$0" "$@"
+      # shellcheck disable=SC2016 # BASH_VERSINFO must be evaluated by the target bash, not bash 3.2
+      _major="$("$_cand" -c 'printf "%s" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || printf '0')"
+      if [ "${_major:-0}" -ge 5 ]; then
+        exec "$_cand" "$0" "$@"
+      fi
     fi
   done
   if _path_bash="$(command -v bash 2>/dev/null)" && [ -x "$_path_bash" ]; then
@@ -44,6 +48,16 @@ set -u
 # import cache would add files inside the bundle after launch and invalidate
 # its signature, so all helper subprocesses must keep bytecode in memory.
 export PYTHONDONTWRITEBYTECODE=1
+# Pin numeric formatting to C so bash EPOCHREALTIME, printf, and BSD awk
+# always emit "." decimal separators regardless of the user's locale.
+# POSIX LC_ALL overrides LC_NUMERIC, so preserve UTF-8 LC_CTYPE/LANG and
+# clear LC_ALL before setting LC_NUMERIC=C.
+if [ -n "${LC_ALL:-}" ]; then
+  export LC_CTYPE="${LC_CTYPE:-$LC_ALL}"
+  export LANG="${LANG:-$LC_ALL}"
+  unset LC_ALL
+fi
+export LC_NUMERIC=C
 
 # ── Exit-code contract ─────────────────────────────────────────────────────
 # 0 healthy · 1 warnings only · 2 ≥ 1 critical diagnosis · 3 script error.
@@ -630,7 +644,10 @@ if [ -n "$FOCUS" ] && [ "$WATCH" -eq 0 ] && [ "$SUMMARY" -eq 0 ]; then
   case "$FOCUS" in
     mtu)  [ "$QUICK" -eq 0 ] || { printf 'hopwatch: --mtu-only and --quick conflict (--quick skips the MTU probe)\n' >&2; exit 3; } ;;
     wifi) [ "$QUICK" -eq 0 ] || { printf 'hopwatch: --wifi-only and --quick conflict (--quick skips the WiFi neighbourhood scan and disconnect history)\n' >&2; exit 3; } ;;
-    bufferbloat) [ "$QUICK" -eq 0 ] || { printf 'hopwatch: --bufferbloat-only and --quick conflict (--quick skips the bufferbloat probe)\n' >&2; exit 3; } ;;
+    bufferbloat)
+      [ "$QUICK" -eq 0 ] || { printf 'hopwatch: --bufferbloat-only and --quick conflict (--quick skips the bufferbloat probe)\n' >&2; exit 3; }
+      [ "$NO_BUFFERBLOAT" -eq 0 ] || { printf 'hopwatch: --bufferbloat-only and --no-bufferbloat conflict (nothing would be measured)\n' >&2; exit 3; }
+      ;;
     ping) [ "$QUICK" -eq 0 ] || { printf 'hopwatch: --ping-only and --quick conflict (--quick skips the internet loss probe)\n' >&2; exit 3; } ;;
     # Same shape as the conflict above: a run whose only job is the speed
     # test, told not to run the speed test, would do nothing at all and
@@ -755,9 +772,10 @@ if [ "$REPAIR" -eq 1 ]; then
     REPAIR_PARAM_KEYS+=("$_k")
     REPAIR_PARAM_VALS+=("${_kv#*=}")
   done
+  _repair_rc=0
+  repair_cli "$REPAIR_ID" "$DRY_RUN" "$JSON_MODE" || _repair_rc=$?
   NETDIAG_COMPLETED=1
-  repair_cli "$REPAIR_ID" "$DRY_RUN" "$JSON_MODE"
-  exit $?
+  exit "$_repair_rc"
 fi
 
 # ── Mode dispatch (exit after handling) ────────────────────────────────────
@@ -1014,7 +1032,7 @@ fi
 for mod in iface vpn wifi wifi_scan wifi_disconnect dhcp arp gateway public \
            bufferbloat mtu dns ipv6 tcp_reach speedtest ntp traceroute mtr \
            wan internet_ping hosts netid path traffic watchdog availability \
-           browser headline diagnosis output gping; do
+           browser repairs headline diagnosis output gping; do
   # shellcheck disable=SC1090
   . "$LIB_DIR/$mod.sh"
 done

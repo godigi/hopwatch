@@ -105,12 +105,19 @@ final class PingHeartbeat: @unchecked Sendable {
 
     // MARK: - Lifecycle Controls
 
+    private var pauseHolders: Set<String> = []
+    private var recoveryTask: Task<Void, Never>?
+    private var recoveryAttempts: Int = 0
+
     func start(target: String? = nil) {
         if let target, !target.isEmpty {
             self.target = target
         }
         isExplicitlyStopped = false
-        guard !isRunning, !isTestingMode, !isFiltered else { return }
+        recoveryAttempts = 0
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        guard !isRunning, !isPaused, !isTestingMode, !isFiltered else { return }
         spawnPingProcess()
     }
 
@@ -118,32 +125,45 @@ final class PingHeartbeat: @unchecked Sendable {
         guard isFiltered != filtered else { return }
         isFiltered = filtered
         if filtered {
+            recoveryTask?.cancel()
+            recoveryTask = nil
             terminatePingProcess()
             beats.removeAll()
             latestBeat = nil
             isRunning = false
         } else if !isExplicitlyStopped && !isPaused && !isTestingMode {
+            recoveryAttempts = 0
             spawnPingProcess()
         }
     }
 
     func stop() {
         isExplicitlyStopped = true
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        recoveryAttempts = 0
+        pauseHolders.removeAll()
         terminatePingProcess()
         isRunning = false
         isPaused = false
     }
 
-    func pause() {
-        guard isRunning, !isPaused else { return }
+    func pause(reason: String = "default") {
+        pauseHolders.insert(reason)
         isPaused = true
+        recoveryTask?.cancel()
+        recoveryTask = nil
         terminatePingProcess()
+        isRunning = false
     }
 
-    func resume() {
+    func resume(reason: String = "default") {
+        pauseHolders.remove(reason)
+        guard pauseHolders.isEmpty else { return }
         guard isPaused else { return }
         isPaused = false
-        guard !isFiltered else { return }
+        guard !isFiltered, !isExplicitlyStopped, !isTestingMode else { return }
+        recoveryAttempts = 0
         spawnPingProcess()
     }
 
@@ -153,6 +173,9 @@ final class PingHeartbeat: @unchecked Sendable {
         beats.removeAll()
         latestBeat = nil
         beatTick = 0
+        recoveryAttempts = 0
+        recoveryTask?.cancel()
+        recoveryTask = nil
         if isRunning && !isPaused && !isFiltered {
             terminatePingProcess()
             spawnPingProcess()
@@ -342,9 +365,10 @@ final class PingHeartbeat: @unchecked Sendable {
             _ = fcntl(fd, F_SETFL, O_NONBLOCK)
 
             let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: readQueue)
+            let capturedTarget = self.target
             var lineBuffer = Data()
 
-            source.setEventHandler { [weak self] in
+            source.setEventHandler { [weak self, weak proc] in
                 var chunk = [UInt8](repeating: 0, count: 1024)
                 while true {
                     let bytesRead = read(fd, &chunk, chunk.count)
@@ -358,18 +382,30 @@ final class PingHeartbeat: @unchecked Sendable {
                     }
                 }
 
+                var pendingLines: [String] = []
                 while let nlIndex = lineBuffer.firstIndex(of: UInt8(ascii: "\n")) {
                     let lineData = lineBuffer.subdata(in: 0..<nlIndex)
                     lineBuffer.removeSubrange(0...nlIndex)
                     if let line = String(data: lineData, encoding: .utf8) {
                         let cleanLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !cleanLine.isEmpty {
-                            Task { @MainActor [weak self] in
-                                guard let self else { return }
-                                if let beat = Self.parsePingLine(cleanLine, target: self.target) {
-                                    self.ingestBeat(beat)
-                                }
-                            }
+                            pendingLines.append(cleanLine)
+                        }
+                    }
+                }
+
+                guard !pendingLines.isEmpty else { return }
+                let batch = pendingLines
+                Task { @MainActor [weak self, weak proc] in
+                    guard let self,
+                          self.process === proc,
+                          !self.isFiltered,
+                          !self.isPaused,
+                          !self.isExplicitlyStopped else { return }
+                    for cleanLine in batch {
+                        if let beat = Self.parsePingLine(cleanLine, target: capturedTarget) {
+                            self.recoveryAttempts = 0
+                            self.ingestBeat(beat)
                         }
                     }
                 }
@@ -397,10 +433,15 @@ final class PingHeartbeat: @unchecked Sendable {
 
     private func scheduleAutoRecoveryIfNeeded() {
         guard !isExplicitlyStopped, !isPaused, !isTestingMode, !isFiltered else { return }
-        log.info("ping heartbeat stream ended; scheduling auto-recovery in 1s")
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard let self, !self.isRunning, !self.isExplicitlyStopped, !self.isPaused, !self.isTestingMode, !self.isFiltered else { return }
+        recoveryTask?.cancel()
+        recoveryAttempts += 1
+        let delaySeconds = min(pow(2.0, Double(min(recoveryAttempts - 1, 6))), 60.0)
+        log.info("ping heartbeat stream ended; scheduling auto-recovery in \(delaySeconds, format: .fixed(precision: 0))s (attempt \(self.recoveryAttempts))")
+        recoveryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delaySeconds))
+            guard !Task.isCancelled, let self else { return }
+            self.recoveryTask = nil
+            guard !self.isRunning, !self.isExplicitlyStopped, !self.isPaused, !self.isTestingMode, !self.isFiltered else { return }
             self.spawnPingProcess()
         }
     }

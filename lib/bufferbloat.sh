@@ -43,33 +43,47 @@ bufferbloat_run() {
   info "Idle:  gateway ${BUFFERBLOAT_IDLE_GW_RTT} ms · internet ${BUFFERBLOAT_IDLE_INET_RTT} ms"
   info "Loading link with sustained download for 10 s..."
 
-  local bb_tmp bb_dl_pid bb_pg_pid bb_pi_pid
+  local bb_tmp
   netdiag_mktemp_dir netdiag-bb || { warn "Bufferbloat scratch directory unavailable — skipping."; return 0; }
   bb_tmp="$NETDIAG_TMP_DIR"
-  # Background: download sized to sustain saturation across multi-hundred-megabit links,
-  # capped at THRESH_BUFFERBLOAT_DL_MAX_TIME_SEC and killed as soon as pings complete.
-  curl -s -o /dev/null --max-time "$THRESH_BUFFERBLOAT_DL_MAX_TIME_SEC" \
-    "https://speed.cloudflare.com/__down?bytes=${THRESH_BUFFERBLOAT_DL_BYTES}" \
-    >/dev/null 2>&1 &
-  bb_dl_pid=$!
+  # Run the loaded download + pings inside a subshell with its own TERM/INT
+  # cleanup trap so cancelling a scan immediately kills the 1 GB download
+  # curl and ping children instead of letting curl linger for 11 seconds.
+  (
+    bb_dl_pid="" bb_pg_pid="" bb_pi_pid=""
+    # shellcheck disable=SC2317,SC2329
+    _bb_cleanup() {
+      [ -n "$bb_dl_pid" ] && kill "$bb_dl_pid" 2>/dev/null || true
+      [ -n "$bb_pg_pid" ] && kill "$bb_pg_pid" 2>/dev/null || true
+      [ -n "$bb_pi_pid" ] && kill "$bb_pi_pid" 2>/dev/null || true
+    }
+    trap '_bb_cleanup; exit 143' TERM
+    trap '_bb_cleanup; exit 130' INT
+    # Background: download sized to sustain saturation across multi-hundred-megabit links,
+    # capped at THRESH_BUFFERBLOAT_DL_MAX_TIME_SEC and killed as soon as pings complete.
+    curl -s -o /dev/null --max-time "$THRESH_BUFFERBLOAT_DL_MAX_TIME_SEC" \
+      "https://speed.cloudflare.com/__down?bytes=${THRESH_BUFFERBLOAT_DL_BYTES}" \
+      >/dev/null 2>&1 &
+    bb_dl_pid=$!
 
-  # Brief settle so the TCP slow-start ramps before we start sampling.
-  sleep 0.5
-  # 45 packets at 0.2 s is 9 s of sending. Without -W, macOS ping's ~10 s
-  # tail wait put the statistics line at ~19 s — past with_timeout 12 — so
-  # a link that went dark mid-test silently produced no loaded reading at
-  # all, and bufferbloat reported "idle baseline failed" instead of the
-  # congestion it was measuring.
-  with_timeout 12 ping -c 45 -i 0.2 -W "$PING_REPLY_WAIT_MS" "$GATEWAY" \
-    > "$bb_tmp/gw.ping" 2>/dev/null &
-  bb_pg_pid=$!
-  with_timeout 12 ping -c 45 -i 0.2 -W "$PING_REPLY_WAIT_MS" 1.1.1.1 \
-    > "$bb_tmp/inet.ping" 2>/dev/null &
-  bb_pi_pid=$!
-  wait "$bb_pg_pid" "$bb_pi_pid"
-  # Reap the download immediately after pings finish so it does not linger.
-  kill "$bb_dl_pid" 2>/dev/null || true
-  wait "$bb_dl_pid" 2>/dev/null || true
+    # Brief settle so the TCP slow-start ramps before we start sampling.
+    sleep 0.5
+    # 45 packets at 0.2 s is 9 s of sending. Without -W, macOS ping's ~10 s
+    # tail wait put the statistics line at ~19 s — past with_timeout 12 — so
+    # a link that went dark mid-test silently produced no loaded reading at
+    # all, and bufferbloat reported "idle baseline failed" instead of the
+    # congestion it was measuring.
+    with_timeout 12 ping -c 45 -i 0.2 -W "$PING_REPLY_WAIT_MS" "$GATEWAY" \
+      > "$bb_tmp/gw.ping" 2>/dev/null &
+    bb_pg_pid=$!
+    with_timeout 12 ping -c 45 -i 0.2 -W "$PING_REPLY_WAIT_MS" 1.1.1.1 \
+      > "$bb_tmp/inet.ping" 2>/dev/null &
+    bb_pi_pid=$!
+    wait "$bb_pg_pid" "$bb_pi_pid" 2>/dev/null || true
+    # Reap the download immediately after pings finish so it does not linger.
+    kill "$bb_dl_pid" 2>/dev/null || true
+    wait "$bb_dl_pid" 2>/dev/null || true
+  ) || true
 
   local gw_summary inet_summary gw_loss inet_loss
   gw_summary="$(ping_parse_summary "$(cat "$bb_tmp/gw.ping" 2>/dev/null)")"

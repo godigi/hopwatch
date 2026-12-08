@@ -8,12 +8,16 @@ import Foundation
 /// reaches Swift. That is deliberate: identity logic exists once, in the
 /// same language as the CLI that writes the records, and the app decodes a
 /// result rather than re-deriving one.
-struct HistoryDocument: Decodable, Sendable {
+struct HistoryDocument: Sendable {
     var schema: Int = 1
     var counts: Counts = .init()
     var metrics: [MetricDescriptor] = []
     var networks: [Network] = []
     var runs: [Run] = []
+
+    enum CodingKeys: String, CodingKey {
+        case schema, counts, metrics, networks, runs
+    }
 
     static let empty = HistoryDocument()
 
@@ -29,7 +33,7 @@ struct HistoryDocument: Decodable, Sendable {
     /// that's a different file and out of scope here.
     nonisolated(unsafe) static let iso = ISO8601DateFormatter()
 
-    struct Counts: Decodable, Sendable {
+    struct Counts: Sendable {
         var recordsRead: Int = 0
         var duplicatesDropped: Int = 0
         var redactedDropped: Int = 0
@@ -59,7 +63,7 @@ struct HistoryDocument: Decodable, Sendable {
     /// `population_stats`). Carries no verdict or direction — this states
     /// what a network's numbers look like, never whether one reading was
     /// good, which stays `--show`'s question alone.
-    struct MetricStat: Decodable, Sendable {
+    struct MetricStat: Sendable {
         var median: Double?
         var p10: Double?
         var p90: Double?
@@ -81,7 +85,7 @@ struct HistoryDocument: Decodable, Sendable {
     /// per-metric detail is a later task. It is decoded anyway rather than
     /// declared and skipped, because a property that silently never
     /// decodes is the exact bug `tests/test_gui_decoding.bats` exists for.
-    struct Judged: Decodable, Sendable {
+    struct Judged: Sendable {
         var overall: String?
         var summary: String?
         var metrics: [String: String?]?
@@ -92,7 +96,7 @@ struct HistoryDocument: Decodable, Sendable {
     /// Label, unit and direction all come from the CLI. A chart needs to
     /// know whether up is good to colour a trend, and that is a property of
     /// the metric, not of the view.
-    struct MetricDescriptor: Decodable, Sendable, Identifiable, Hashable {
+    struct MetricDescriptor: Sendable, Identifiable, Hashable {
         var key: String = ""
         var label: String = ""
         var unit: String = ""
@@ -104,9 +108,13 @@ struct HistoryDocument: Decodable, Sendable {
         var samples: Int = 0
         var id: String { key }
         var higherIsBetter: Bool { direction == "higher_is_better" }
+
+        enum CodingKeys: String, CodingKey {
+            case key, label, unit, direction, samples
+        }
     }
 
-    struct Network: Decodable, Sendable, Identifiable, Hashable {
+    struct Network: Sendable, Identifiable, Hashable {
         var id: String = ""
         var label: String = ""
         /// True when the grouping was inferred — backfilled from a record
@@ -394,5 +402,82 @@ enum HistoryWindow: String, CaseIterable, Identifiable, Sendable {
         case .month: return Date().addingTimeInterval(-30 * 86_400)
         case .all:   return nil
         }
+    }
+}
+
+// MARK: - Lenient Decodable conformances (kept in extensions so Swift preserves
+// synthesized memberwise initializers for tests and previews).
+
+extension HistoryDocument: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schema = c.lenient(.schema, 1)
+        self.counts = c.lenient(.counts, .init())
+        self.metrics = c.lenient(.metrics, [])
+        self.networks = c.lenient(.networks, [])
+        self.runs = c.lenient(.runs, [])
+    }
+}
+
+extension HistoryDocument.Counts: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.recordsRead = c.lenient(.recordsRead, 0)
+        self.duplicatesDropped = c.lenient(.duplicatesDropped, 0)
+        self.redactedDropped = c.lenient(.redactedDropped, 0)
+        self.unparseableDropped = c.lenient(.unparseableDropped, 0)
+        self.runs = c.lenient(.runs, 0)
+        self.checks = c.lenient(.checks)
+        self.networks = c.lenient(.networks, 0)
+    }
+}
+
+extension HistoryDocument.MetricStat: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.median = c.lenient(.median)
+        self.p10 = c.lenient(.p10)
+        self.p90 = c.lenient(.p90)
+    }
+}
+
+extension HistoryDocument.Judged: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.overall = c.lenient(.overall)
+        self.summary = c.lenient(.summary)
+        self.metrics = c.lenient(.metrics)
+    }
+}
+
+extension HistoryDocument.MetricDescriptor: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.key = c.lenient(.key, "")
+        self.label = c.lenient(.label, "")
+        self.unit = c.lenient(.unit, "")
+        self.direction = c.lenient(.direction, "lower_is_better")
+        self.samples = c.lenient(.samples, 0)
+    }
+}
+
+extension HistoryDocument.Network: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = c.lenient(.id, "")
+        self.label = c.lenient(.label, "")
+        self.synthesized = c.lenient(.synthesized, false)
+        self.bridgedFrom = c.lenient(.bridgedFrom, [])
+        self.firstSeen = c.lenient(.firstSeen)
+        self.lastSeen = c.lenient(.lastSeen)
+        self.runCount = c.lenient(.runCount, 0)
+        self.checkCount = c.lenient(.checkCount)
+        self.gateways = c.lenient(.gateways, [])
+        self.isps = c.lenient(.isps, [])
+        self.ssids = c.lenient(.ssids, [])
+        self.metricSamples = c.lenient(.metricSamples, [:])
+        self.metricStats = c.lenient(.metricStats)
+        self.severityCounts = c.lenient(.severityCounts, [:])
+        self.judged = c.lenient(.judged)
     }
 }

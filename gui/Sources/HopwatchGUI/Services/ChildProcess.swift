@@ -41,6 +41,7 @@ final class ChildProcess: @unchecked Sendable {
     private var cancelRequested = false
     private var finished = false
     private var stdinFD: Int32
+    private var killWorkItem: DispatchWorkItem?
 
     /// Spawns `path` in a fresh process group (`pgid == pid`).
     ///
@@ -134,7 +135,12 @@ final class ChildProcess: @unchecked Sendable {
             let status: Int32
             if raw & 0x7f == 0 { status = (raw >> 8) & 0xff }          // WIFEXITED
             else { status = 128 + (raw & 0x7f) }                       // WIFSIGNALED
-            self.lock.lock(); self.finished = true; self.lock.unlock()
+            self.lock.lock()
+            self.finished = true
+            let pendingKill = self.killWorkItem
+            self.killWorkItem = nil
+            self.lock.unlock()
+            pendingKill?.cancel()
             self.closeStdin()
             exitFlag.set()
             // Readers stop once the pipes run dry — they do not wait for a
@@ -245,6 +251,22 @@ final class ChildProcess: @unchecked Sendable {
         let already = cancelRequested
         cancelRequested = true
         let done = finished
+        var workItem: DispatchWorkItem?
+        if !already && !done {
+            let pgid = pid
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let isDone = self.finished
+                self.killWorkItem = nil
+                self.lock.unlock()
+                if !isDone || kill(-pgid, 0) == 0 {
+                    if kill(-pgid, 0) == 0 { kill(-pgid, SIGKILL) }
+                }
+            }
+            killWorkItem = item
+            workItem = item
+        }
         lock.unlock()
         guard !already else { return }
         closeStdin()
@@ -252,9 +274,8 @@ final class ChildProcess: @unchecked Sendable {
         // stays reserved while any member lives, so signalling `-pid` is only
         // ever wrong if the whole group is gone — and then it finds no one.
         if !done || kill(-pid, 0) == 0 { kill(-pid, SIGTERM) }
-        let pgid = pid
-        DispatchQueue.global().asyncAfter(deadline: .now() + grace) {
-            if kill(-pgid, 0) == 0 { kill(-pgid, SIGKILL) }
+        if let workItem {
+            DispatchQueue.global().asyncAfter(deadline: .now() + grace, execute: workItem)
         }
     }
 }

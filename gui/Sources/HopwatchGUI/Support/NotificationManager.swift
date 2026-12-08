@@ -82,7 +82,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     var onFetchSettings: (() async -> UNAuthorizationStatus)?
     var onRequestAuthorization: ((UNAuthorizationOptions) async throws -> Bool)?
     var onNotificationResponse: (() -> Void)?
-    var onNotificationAction: ((_ id: String, _ actionIdentifier: String) -> Void)?
+    var onNotificationAction: ((_ id: String, _ actionIdentifier: String) -> Bool)?
 
     private let log = Logger(subsystem: "com.godigi.hopwatch", category: "notifications")
 
@@ -119,8 +119,12 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         let actionIdentifier = response.actionIdentifier
         nonisolated(unsafe) let finish = completionHandler
         Task { @MainActor in
-            self.onNotificationAction?(identifier, actionIdentifier)
-            self.onNotificationResponse?()
+            if actionIdentifier != UNNotificationDismissActionIdentifier {
+                let handled = self.onNotificationAction?(identifier, actionIdentifier) ?? false
+                if !handled {
+                    self.onNotificationResponse?()
+                }
+            }
             finish()
         }
     }

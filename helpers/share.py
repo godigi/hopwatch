@@ -144,6 +144,12 @@ def secrets_in(record: dict) -> list[str]:
     if ssid and ssid not in _LABEL_PLACEHOLDERS and len(ssid) >= 3:
         found.add(ssid)
 
+    distinct_ips = get_nested(record, "wan.load_balancing.distinct_ips")
+    if isinstance(distinct_ips, list):
+        for ip in distinct_ips:
+            if isinstance(ip, str) and len(ip) >= 3:
+                found.add(ip)
+
     return sorted(found, key=len, reverse=True)
 
 
@@ -171,9 +177,11 @@ def scrub(node, secrets: list[str]):
 # or a private hostname this record holds no secret to match against, and
 # the account name rides in the watcher's program path. (path, empty value)
 _DROP_UNDER_REDACT = (
+    (("run_id",), None),
     (("wifi_disconnects", "events"), []),
     (("watcher", "program"), None),
     (("hosts_file", "suspicious_redirects"), []),
+    (("wan", "load_balancing", "distinct_ips"), []),
 )
 
 
@@ -295,6 +303,24 @@ _KEEP_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "::1/128", "fe80::/10", "fc00::/7",                # IPv6 equivalents
 ))
 
+_LINK_LOCAL_V6 = ipaddress.ip_network("fe80::/10")
+
+
+def _is_eui64_link_local(addr) -> bool:
+    """True for fe80::/10 addresses whose IID embeds a MAC via EUI-64 (ff:fe).
+
+    Generic router link-local addresses like `fe80::1` identify nobody and
+    are kept; EUI-64 addresses like `fe80::aabb:ccff:fedd:eeff` encode the
+    router's hardware MAC and must be redacted.
+    """
+    return (
+        addr.version == 6
+        and addr in _LINK_LOCAL_V6
+        and addr.packed[11] == 0xFF
+        and addr.packed[12] == 0xFE
+    )
+
+
 # IPv4, or a maximal run of hex digits and colons that is *candidate* IPv6.
 # The IPv6 arm is deliberately loose and anchored by lookarounds rather than
 # `\b`: an address or prefix ending in "::" (2804:d4b:a9e0:7f00::/64, a bare
@@ -304,7 +330,7 @@ _KEEP_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
 # `_ipv6_candidate`.
 _IP_RE = re.compile(
     r"\b\d{1,3}(?:\.\d{1,3}){3}\b"          # IPv4
-    r"|(?<![0-9A-Za-z:])(?=[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:)[0-9A-Fa-f:]{3,}"
+    r"|(?<![0-9A-Za-z])(?=[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:)[0-9A-Fa-f:]{3,}"
     r"(?![0-9A-Za-z]|\.[0-9A-Za-z])"        # IPv6-ish run, 2+ colons
 )
 
@@ -367,8 +393,9 @@ def sweep_public_addresses(text: str) -> str:
                 addr = ipaddress.ip_address(raw)
             except ValueError:
                 return raw
-        if any(addr in net for net in _KEEP_NETWORKS
-               if net.version == addr.version):
+        if (not _is_eui64_link_local(addr)
+                and any(addr in net for net in _KEEP_NETWORKS
+                        if net.version == addr.version)):
             return raw
         return lead + REDACTED + trail
 

@@ -431,3 +431,46 @@ import json, sys
 assert json.load(sys.stdin)['netdiag_extras']['target'] == '192.168.15.1'
 "
 }
+
+@test "share sweeps public IPv6 immediately following a colon-delimited label" {
+  cat > "$RUN" <<'JSON'
+{"timestamp":"2026-08-25T12:00:00Z",
+ "diagnosis":[{"severity":"info","summary":"gateway:2001:db8::1: and host:2606:4700::1"}]}
+JSON
+  run python3 "$REPO/helpers/share.py" --json < "$RUN"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"2001:db8"* ]] || { echo "leaked 2001:db8: $output"; return 1; }
+  [[ "$output" != *"2606:4700"* ]] || { echo "leaked 2606:4700: $output"; return 1; }
+  [[ "$output" == *"gateway:[redacted]:"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"host:[redacted]"* ]] || { echo "$output"; return 1; }
+}
+
+@test "share redacts EUI-64 MAC-derived fe80:: addresses while keeping generic fe80::1" {
+  cat > "$RUN" <<'JSON'
+{"timestamp":"2026-08-25T12:00:00Z",
+ "diagnosis":[{"severity":"info","summary":"Hop fe80::aabb:ccff:fedd:eeff and generic fe80::1"}]}
+JSON
+  run python3 "$REPO/helpers/share.py" --json < "$RUN"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"fedd:eeff"* ]] || { echo "leaked EUI-64 MAC: $output"; return 1; }
+  [[ "$output" == *"fe80::1"* ]] || { echo "masked generic fe80::1: $output"; return 1; }
+}
+
+@test "share --json nulls run_id and clears wan.load_balancing.distinct_ips" {
+  cat > "$RUN" <<'JSON'
+{"timestamp":"2026-08-25T12:00:00Z",
+ "run_id":"2026-08-25-120000-abc123",
+ "wan":{"load_balancing":{"distinct_ips":["198.51.100.10","198.51.100.11"]}},
+ "diagnosis":[{"severity":"info","rule":"WAN-1b","summary":"Saw exit IPs 198.51.100.10 and 198.51.100.11"}]}
+JSON
+  run python3 "$REPO/helpers/share.py" --json < "$RUN"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"198.51.100.10"* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *"198.51.100.11"* ]] || { echo "$output"; return 1; }
+  printf '%s' "$output" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+assert d['run_id'] is None, d
+assert d['wan']['load_balancing']['distinct_ips'] == [], d
+"
+}

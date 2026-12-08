@@ -56,7 +56,23 @@ struct RunReportView: View {
     @State private var homeDetailsExpanded = false
     @State private var showRawJSONSheet = false
 
+    /// True only when this report represents the current live network check,
+    /// so historical stored checks from earlier days or other networks never
+    /// inherit today's live CoreWLAN RSSI or roam state.
+    private var isLiveCurrentNetworkReport: Bool {
+        if presentation == .home { return true }
+        guard let currentSnap = coordinator.currentNetworkRun?.snapshot else { return false }
+        if let rid = snapshot.runID, let currentRID = currentSnap.runID, rid == currentRID {
+            return true
+        }
+        if let ts = snapshot.timestamp, let currentTS = currentSnap.timestamp, ts == currentTS {
+            return true
+        }
+        return false
+    }
+
     private var liveRSSI: Int? {
+        guard isLiveCurrentNetworkReport else { return nil }
         if coordinator.locationPermissions.isAuthorized,
            let live = CWWiFiClient.shared().interface()?.rssiValue(),
            live != 0 {
@@ -98,7 +114,7 @@ struct RunReportView: View {
         HopAttributionView(result: HopAttributionResolver.resolve(
             snapshot: snapshot,
             fallbackRSSI: liveRSSI,
-            recentRoamed: coordinator.hasRecentRoam
+            recentRoamed: isLiveCurrentNetworkReport ? coordinator.hasRecentRoam : false
         ))
     }
 
@@ -121,11 +137,11 @@ struct RunReportView: View {
         .contextMenu {
             Button("View Raw JSON") { showRawJSONSheet = true }.disabled(rawJSON == nil)
             Divider()
-            Button("Copy Redacted Report") { copyShareableReport() }.disabled(!coordinator.supportsShare)
+            Button("Copy Redacted Report") { copyShareableReport() }.disabled(!coordinator.supportsShare || rawJSON == nil)
             Button("Copy for Support / Front Desk") { copySupportSummary() }
             Divider()
-            Button("Save as Markdown (.md)…") { saveMarkdownReport() }.disabled(!coordinator.supportsShare)
-            Button("Save Redacted JSON (.json)…") { saveJSONReport() }.disabled(!coordinator.supportsShare)
+            Button("Save as Markdown (.md)…") { saveMarkdownReport() }.disabled(!coordinator.supportsShare || rawJSON == nil)
+            Button("Save Redacted JSON (.json)…") { saveJSONReport() }.disabled(!coordinator.supportsShare || rawJSON == nil)
         }
     }
 
@@ -186,7 +202,7 @@ struct RunReportView: View {
                 Button("Copy Redacted Report") {
                     copyShareableReport()
                 }
-                .disabled(!coordinator.supportsShare)
+                .disabled(!coordinator.supportsShare || rawJSON == nil)
                 Button("Copy for Support / Front Desk") {
                     copySupportSummary()
                 }
@@ -194,17 +210,18 @@ struct RunReportView: View {
                 Button("Save as Markdown (.md)…") {
                     saveMarkdownReport()
                 }
-                .disabled(!coordinator.supportsShare)
+                .disabled(!coordinator.supportsShare || rawJSON == nil)
                 Button("Save Redacted JSON (.json)…") {
                     saveJSONReport()
                 }
-                .disabled(!coordinator.supportsShare)
+                .disabled(!coordinator.supportsShare || rawJSON == nil)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: didCopy ? "checkmark" : "square.and.arrow.up")
                     Text(shareFeedback ?? "Share Diagnostics…")
                 }
             }
+            .fixedSize()
             .controlSize(.small)
             .disabled(isSharing)
 
@@ -312,8 +329,40 @@ struct RunReportView: View {
     /// used to sit in the last column moved to that chip's `.help(...)` —
     /// see `verdictColumn` — so the numbers a user actually asked to see
     /// (the median) are always visible and the prose is on demand.
+    /// True when this report has at least one baseline median or comparison
+    /// verdict to display; avoids rendering two empty `—   —` columns on every
+    /// row for single-run or uncompared reports.
+    private var hasComparisonData: Bool {
+        guard let metrics = comparison?.metrics, !metrics.isEmpty else { return false }
+        return rows.contains { row in
+            guard let key = row.metricKey, let m = metrics[key] else { return false }
+            return (m.median != nil && row.medianFormatter != nil)
+                || Self.chipVerdicts.contains(m.verdict)
+        }
+    }
+
     private var card: some View {
-        VStack(spacing: 0) {
+        let showComparison = hasComparisonData
+        return VStack(spacing: 0) {
+            if showComparison {
+                HStack(alignment: .center, spacing: 10) {
+                    Spacer().frame(width: 18)
+                    Text("Measurement")
+                        .frame(width: 156, alignment: .leading)
+                    Text("Result")
+                        .frame(minWidth: 128, maxWidth: .infinity, alignment: .leading)
+                    Text("Usual")
+                        .frame(width: 96, alignment: .leading)
+                    Text("vs. Usual")
+                        .frame(width: 76, alignment: .trailing)
+                }
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                Divider()
+            }
+
             ForEach(rows) { row in
                 HStack(alignment: .center, spacing: 10) {
                     Image(systemName: row.symbol)
@@ -329,30 +378,14 @@ struct RunReportView: View {
                         .foregroundStyle(row.valueTint
                             ?? (row.measured ? Color.primary : Color.secondary))
                         .lineLimit(1)
-                        // Takes the row's slack rather than a fixed 128pt.
-                        //
-                        // At 128 the truncation was not the rare safety net
-                        // the note below assumes: on an ordinary `--quick`
-                        // run, seven of the thirteen rows read "not measured
-                        // (quic…" — cut off one character into the word that
-                        // carries the whole point, so the card explained
-                        // nothing seven times over. The slack was being
-                        // spent on a `Spacer` instead.
-                        //
-                        // The verdict column takes a fixed width in exchange,
-                        // so every row still divides the remainder the same
-                        // way and the columns stay aligned down the card —
-                        // which a flexible value column beside a
-                        // variable-width chip would not do.
                         .frame(minWidth: 128, maxWidth: .infinity, alignment: .leading)
-                        // Still a safety net, for a value long enough to
-                        // truncate even here — the full string is one hover
-                        // away instead of silently lost.
                         .help(row.value)
-                    medianColumn(row)
-                        .frame(width: 96, alignment: .leading)
-                    verdictColumn(row)
-                        .frame(width: 76, alignment: .trailing)
+                    if showComparison {
+                        medianColumn(row)
+                            .frame(width: 96, alignment: .leading)
+                        verdictColumn(row)
+                            .frame(width: 76, alignment: .trailing)
+                    }
                 }
                 .padding(.vertical, 6)
                 .padding(.horizontal, 10)
@@ -363,7 +396,9 @@ struct RunReportView: View {
     }
 
     private struct Row: Identifiable {
-        let id = UUID()
+        /// Stable across monitor refreshes so SwiftUI preserves each row's
+        /// `HelpHint` popover state instead of dismissing it every ~5s.
+        var id: String { label }
         let label: String
         let value: String
         let health: Health
@@ -866,11 +901,18 @@ struct RunReportView: View {
     /// words "grade A" whenever the ISP leg was the bad one.
     private var bufferbloatValue: String {
         let bb = snapshot.bufferbloat
-        guard let gw = bb.gwGrade else { return absentReason }
-        let gwPart = bb.gwDeltaMs.map { String(format: "%@ (+%.0f ms)", gw, $0) } ?? gw
-        guard let inet = bb.inetGrade else { return "grade \(gwPart)" }
-        let inetPart = bb.inetDeltaMs.map { String(format: "%@ (+%.0f ms)", inet, $0) } ?? inet
-        return "router \(gwPart) · ISP \(inetPart)"
+        let gwPart = bb.gwGrade.flatMap { g in
+            g.isEmpty ? nil : (bb.gwDeltaMs.map { String(format: "%@ (+%.0f ms)", g, $0) } ?? g)
+        }
+        let inetPart = bb.inetGrade.flatMap { g in
+            g.isEmpty ? nil : (bb.inetDeltaMs.map { String(format: "%@ (+%.0f ms)", g, $0) } ?? g)
+        }
+        switch (gwPart, inetPart) {
+        case let (gw?, inet?): return "router \(gw) · ISP \(inet)"
+        case let (gw?, nil):   return "grade \(gw)"
+        case let (nil, inet?): return "ISP \(inet)"
+        case (nil, nil):       return absentReason
+        }
     }
 
     private var speedValue: String {
@@ -1027,9 +1069,6 @@ struct RunReportView: View {
                             HStack(spacing: 4) {
                                 Text("rule").font(.caption).foregroundStyle(.secondary)
                                 RuleChip(ruleID: rule)
-                                Text("— see docs/DIAGNOSIS-RULES.md")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                             }
                         }
                         if isRouterIssue(d), let url = routerAdminURL {

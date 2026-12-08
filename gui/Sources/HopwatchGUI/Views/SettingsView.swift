@@ -39,6 +39,7 @@ struct SettingsView: View {
     @State private var selectedAlertCategory: AlertCategory = .all
     @State private var copiedPathToast: String? = nil
     @State private var copiedReportsPathToast: String? = nil
+    @State private var hasPendingCadenceChange = false
 
     init(initialTab: Tab = .general) {
         _selectedTab = State(initialValue: initialTab)
@@ -76,7 +77,10 @@ struct SettingsView: View {
             coordinator.locationPermissions.refresh()
         }
         .onDisappear {
-            coordinator.applyCadenceSettings()
+            if hasPendingCadenceChange {
+                hasPendingCadenceChange = false
+                coordinator.applyCadenceSettings()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task {
@@ -253,8 +257,8 @@ struct SettingsView: View {
                         range: 2...60,
                         binding: intervalBinding(\.fastInterval, step: 1),
                         presets: [
-                            (label: "5s (Fast)", value: 5),
-                            (label: "10s (Default)", value: 10),
+                            (label: "5s (Default)", value: 5),
+                            (label: "10s (Balanced)", value: 10),
                             (label: "30s (Relaxed)", value: 30)
                         ]
                     )
@@ -423,7 +427,9 @@ struct SettingsView: View {
 
     private var monitoringStatusSummary: String {
         if coordinator.monitor.isBursting { return "Testing latency · every \(appSettings.latencyTestInterval)s" }
-        if let reason = coordinator.monitor.pauseReason { return "Paused (\(reason))" }
+        if let reason = coordinator.monitor.pauseReason {
+            return reason.lowercased() == "user" ? "Paused" : "Paused (\(reason))"
+        }
         if !coordinator.monitor.isRunning { return "Monitoring stopped" }
         let cadence = coordinator.liveSample?.status.cadenceS ?? appSettings.fastInterval
         return "Active · router checked every \(cadence)s"
@@ -518,14 +524,21 @@ struct SettingsView: View {
 
             HStack(spacing: 12) {
                 Slider(value: binding, in: range) { editing in
-                    if !editing { coordinator.applyCadenceSettings() }
+                    if !editing && hasPendingCadenceChange {
+                        hasPendingCadenceChange = false
+                        coordinator.applyCadenceSettings()
+                    }
                 }
 
                 HStack(spacing: 5) {
                     ForEach(presets, id: \.value) { preset in
                         Button(preset.label) {
+                            let changed = value != preset.value
                             binding.wrappedValue = Double(preset.value)
-                            coordinator.applyCadenceSettings()
+                            if changed {
+                                hasPendingCadenceChange = false
+                                coordinator.applyCadenceSettings()
+                            }
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 10, weight: value == preset.value ? .bold : .medium))
@@ -549,7 +562,10 @@ struct SettingsView: View {
             get: { Double(appSettings[keyPath: keyPath]) },
             set: { newValue in
                 let snapped = Int((newValue / Double(step)).rounded()) * step
-                appSettings[keyPath: keyPath] = snapped
+                if appSettings[keyPath: keyPath] != snapped {
+                    appSettings[keyPath: keyPath] = snapped
+                    hasPendingCadenceChange = true
+                }
             }
         )
     }
@@ -796,7 +812,7 @@ struct SettingsView: View {
                 return .connectivity
             case "wifi-unstable", "internet-degraded", "slower-than-usual":
                 return .performance
-            case "dns-failing", "captive-portal", "public-ip-changed", "different-network", "double-nat":
+            case "dns-failing", "captive-portal", "public-ip-changed", "different-network":
                 return .routing
             case "clock-drift", "ip-conflict", "lease-expiring", "browser-desync":
                 return .system
@@ -973,6 +989,7 @@ struct SettingsView: View {
                         if !appSettings.binaryPath.isEmpty {
                             Button("Reset to Bundled CLI") {
                                 appSettings.binaryPath = ""
+                                recheckCapabilities()
                             }
                             .controlSize(.small)
                             .buttonStyle(.plain)
@@ -1099,6 +1116,7 @@ struct SettingsView: View {
         panel.showsHiddenFiles = true
         if panel.runModal() == .OK, let url = panel.url {
             appSettings.binaryPath = url.path
+            recheckCapabilities()
         }
     }
 
@@ -1141,13 +1159,37 @@ struct SettingsView: View {
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundStyle(Theme.ColorToken.ink)
 
-                                if coordinator.updateChecker.hasUpdate {
+                                if coordinator.updateChecker.isChecking {
+                                    Text("Checking…")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.ColorToken.blueWash)
+                                        .foregroundStyle(Theme.ColorToken.blue)
+                                        .clipShape(Capsule())
+                                } else if coordinator.updateChecker.isDownloading {
+                                    Text("Updating…")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.ColorToken.blueWash)
+                                        .foregroundStyle(Theme.ColorToken.blue)
+                                        .clipShape(Capsule())
+                                } else if coordinator.updateChecker.hasUpdate {
                                     Text("Update Available")
                                         .font(.system(size: 10, weight: .bold))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(Theme.ColorToken.amberWash)
                                         .foregroundStyle(Theme.ColorToken.amber)
+                                        .clipShape(Capsule())
+                                } else if coordinator.updateChecker.errorMessage != nil {
+                                    Text("Check Failed")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.ColorToken.redWash)
+                                        .foregroundStyle(Theme.ColorToken.red)
                                         .clipShape(Capsule())
                                 } else {
                                     Text("Up to date")
@@ -1183,9 +1225,15 @@ struct SettingsView: View {
                             if coordinator.updateChecker.isChecking {
                                 ProgressView().controlSize(.small)
                             } else if coordinator.updateChecker.isDownloading {
-                                ProgressView(value: coordinator.updateChecker.downloadProgress)
-                                    .progressViewStyle(.linear)
-                                    .frame(width: 90)
+                                HStack(spacing: 8) {
+                                    ProgressView(value: coordinator.updateChecker.downloadProgress)
+                                        .progressViewStyle(.linear)
+                                        .frame(width: 90)
+                                    Button("Cancel") {
+                                        coordinator.updateChecker.cancelInstall()
+                                    }
+                                    .controlSize(.small)
+                                }
                             } else if coordinator.updateChecker.hasUpdate {
                                 HStack(spacing: 8) {
                                     Button("Review Update…") {

@@ -328,9 +328,12 @@ assert d['ok'] is False and 'still open' in d['message'], d
   [[ "$output" == *'"ok":false'* ]]
 }
 
-@test "no repair mechanism uses sudo, shutdown, reboot, killall or SIGKILL" {
+@test "no repair mechanism uses sudo, shutdown, reboot, pkill, SIGKILL, or unapproved killall" {
   # Comments may say what the code does not do; code may not do it.
-  run bash -c "grep -vE '^[[:space:]]*#' '$REPO/lib/repairs.sh' | grep -nE '(^|[^a-z_-])(sudo|shutdown|reboot|killall|pkill)([^a-z_-]|$)|kill +-(9|KILL)|SIGKILL'"
+  # The one permitted killall form is Apple's documented SIGHUP cache reload
+  # `/usr/bin/killall -HUP mDNSResponder` (restart-lookups); any other killall
+  # or any SIGKILL/sudo/shutdown/reboot/pkill remains forbidden.
+  run bash -c "grep -vE '^[[:space:]]*#' '$REPO/lib/repairs.sh' | grep -vF '/usr/bin/killall -HUP mDNSResponder' | grep -nE '(^|[^a-z_-])(sudo|shutdown|reboot|killall|pkill)([^a-z_-]|$)|kill +-(9|KILL)|SIGKILL'"
   [ "$status" -eq 1 ] || { echo "found: $output"; return 1; }
 }
 
@@ -575,7 +578,11 @@ assert all('repairs' not in x for x in d), d
     repair_describe "$id" "Chatty App"
     [ -n "$REPAIR_LABEL" ] && [ -n "$REPAIR_CONFIRM" ] && [ -n "$REPAIR_IF_UNFIXED" ]
     [[ "$REPAIR_LABEL" != "Fix" && "$REPAIR_LABEL" != "Fix it" && "$REPAIR_LABEL" != Fix* ]]
-    [ "$REPAIR_ADMIN" -eq 0 ]
+    if [ "$id" = "restart-lookups" ]; then
+      [ "$REPAIR_ADMIN" -eq 1 ]
+    else
+      [ "$REPAIR_ADMIN" -eq 0 ]
+    fi
   done
 }
 
@@ -647,7 +654,7 @@ assert all('repairs' not in x for x in d), d
 
 # ── The catalogue agrees with itself ─────────────────────────────────────
 
-@test "--rules-catalog names the repairs SOCK-1, CONN-1, HOG-1, CP-1, WF-1, WJ-1, DH-3, N1c can offer, and only known ones" {
+@test "--rules-catalog names the repairs SOCK-1, CONN-1, HOG-1, CP-1, WF-1, WJ-1, DH-3, N1c, D7 can offer, and only known ones" {
   run "$NETDIAG" --rules-catalog
   [ "$status" -eq 0 ]
   local known
@@ -667,8 +674,66 @@ assert d['WF-1']['repairs'] == ['reconnect-wifi'], d['WF-1']
 assert d['WJ-1']['repairs'] == ['reconnect-wifi'], d['WJ-1']
 assert d['DH-3']['repairs'] == ['reconnect-wifi'], d['DH-3']
 assert d['N1c']['repairs'] == ['open-sign-in'], d['N1c']
-assert sum(1 for r in d.values() if 'repairs' in r) == 8
+assert d['D7']['repairs'] == ['restart-lookups'], d['D7']
+assert sum(1 for r in d.values() if 'repairs' in r) == 9
 " "$known"
+}
+
+@test "restart-lookups: --dry-run prints fixed flush/HUP commands and runs nothing" {
+  run "$NETDIAG" --repair=restart-lookups --dry-run --json
+  [ "$status" -eq 0 ]
+  [ ! -e "$CALLS" ]
+  printf '%s' "$output" | python3 -c "
+import json, sys
+r = json.load(sys.stdin)
+assert r['id'] == 'restart-lookups' and r['ok'] is True and r['dry_run'] is True, r
+assert r['ran'] == ['/usr/bin/dscacheutil -flushcache', '/usr/bin/killall -HUP mDNSResponder'], r
+"
+}
+
+@test "restart-lookups: runs fixed privileged command via osascript and reports success" {
+  run "$NETDIAG" --repair=restart-lookups --json
+  [ "$status" -eq 0 ]
+  grep -q "dscacheutil -flushcache && /usr/bin/killall -HUP mDNSResponder" "$CALLS"
+  printf '%s' "$output" | python3 -c "
+import json, sys
+r = json.load(sys.stdin)
+assert r['id'] == 'restart-lookups' and r['ok'] is True and r['dry_run'] is False, r
+assert 'mDNSResponder' in r['message'], r
+"
+}
+
+@test "restart-lookups: user cancelling admin prompt returns clean failure message" {
+  cat >"$STUBS/osascript" <<'SH'
+#!/bin/sh
+echo "execution error: User canceled. (-128)" >&2
+exit 1
+SH
+  chmod +x "$STUBS/osascript"
+  run "$NETDIAG" --repair=restart-lookups --json
+  [ "$status" -eq 1 ]
+  printf '%s' "$output" | python3 -c "
+import json, sys
+r = json.load(sys.stdin)
+assert r['id'] == 'restart-lookups' and r['ok'] is False, r
+assert 'cancelled' in r['message'].lower(), r
+"
+}
+
+@test "D7 diagnosis JSON offers restart-lookups with admin=true" {
+  load_diagnosis; diag_baseline
+  DNS_SYS_FAIL=1 DNS_SYS_FAIL_NAMES="www.amazon.com"
+  diagnosis_run >/dev/null
+  run diagnosis_json
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | python3 -c "
+import json, sys
+d = [x for x in json.load(sys.stdin) if x['rule'] == 'D7']
+assert len(d) == 1, d
+r = d[0]['repairs']
+assert len(r) == 1 and r[0]['id'] == 'restart-lookups', r
+assert r[0]['admin'] is True and r[0]['recheck'] == 'now' and r[0]['label'] == 'Reset DNS Cache', r
+"
 }
 
 # The catalogue's per-rule `repairs` is what a surface with no scan behind it
@@ -858,4 +923,9 @@ assert 'rejoin' in d['message'] or 'Wi-Fi menu' in d['message'], d['message']
   reconnect_json
   [ "$status" -eq 1 ]
   [[ "$output" == *"nothing was changed"* ]]
+}
+
+@test "bin/hopwatch sources lib/repairs.sh during scans so diagnosis[].repairs is emitted" {
+  run grep -nE 'for mod in .*repairs|repairs.*diagnosis' "$REPO/bin/hopwatch"
+  [ "$status" -eq 0 ]
 }

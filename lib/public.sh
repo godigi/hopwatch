@@ -77,7 +77,7 @@ public_run() {
         dhcp_dns="$(ipconfig getoption "$INTERFACE" domain_name_server 2>/dev/null | awk '{print $1; exit}' || true)"
       fi
       [ -n "$dhcp_dns" ] || dhcp_dns="${GATEWAY:-}"
-      local resolved_ip=""
+      local resolved_ip="" fb_confirmed_ok=0
       if [ -n "$dhcp_dns" ] && type dig >/dev/null 2>&1; then
         resolved_ip="$(dig @"$dhcp_dns" +short +time=1 "$CAPTIVE_CANARY_HOST" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
       fi
@@ -90,6 +90,7 @@ public_run() {
         { read -r fb_code || true; read -r fb_url || true; } <<< "$fb_meta"
         case "$(captive_portal_classify "$fb_code" "$fb_body")" in
           ok)
+            fb_confirmed_ok=1
             PUBLIC_OK=1
             CAPTIVE_PORTAL=0
             CAPTIVE_PORTAL_URL=""
@@ -104,8 +105,9 @@ public_run() {
         esac
       fi
 
-      # Fallback 2: Check macOS DynamicStore CaptiveNetwork state
-      if [ "${CAPTIVE_PORTAL:-0}" -eq 0 ] && [ -n "${INTERFACE:-}" ]; then
+      # Fallback 2: Check macOS DynamicStore CaptiveNetwork state only when
+      # Fallback 1 did not already prove there is no captive portal.
+      if [ "$fb_confirmed_ok" -eq 0 ] && [ "${CAPTIVE_PORTAL:-0}" -eq 0 ] && [ -n "${INTERFACE:-}" ]; then
         local sc_out
         sc_out="$(echo "get State:/Network/Interface/$INTERFACE/CaptiveNetwork"$'\n'"d.show" | scutil 2>/dev/null || true)"
         if [[ "$sc_out" =~ Stage[[:space:]]*:[[:space:]]*(Captive|Redirect) ]] || [[ "$sc_out" =~ WaitingOnUI[[:space:]]*:[[:space:]]*(TRUE|1) ]]; then

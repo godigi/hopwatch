@@ -135,3 +135,24 @@ _watch_with_child_exit() {
   [[ "$text" != *"command not found"* ]] || { echo "$text"; return 1; }
   [[ "$text" != *"exit 127"* ]] || { echo "$text"; return 1; }
 }
+
+@test "--install-watcher and --install-recorder include Homebrew PATH and HOPWATCH_LOG_DIR" {
+  _install_copy
+  _launchctl_shim 0 ""
+  local ldir="$BATS_TEST_TMPDIR/custom-logs"
+  run env HOME="$FAKE_HOME" PATH="$SHIM:$PATH" HOPWATCH_LOG_DIR="$ldir" \
+    "$COPY/bin/hopwatch" --install-watcher
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  local wplist="$FAKE_HOME/Library/LaunchAgents/com.hopwatch.watcher.plist"
+  grep -q '/opt/homebrew/bin' "$wplist"
+  grep -q "<key>HOPWATCH_LOG_DIR</key><string>$ldir</string>" "$wplist"
+  plutil -lint "$wplist" >/dev/null
+
+  run env HOME="$FAKE_HOME" PATH="$SHIM:$PATH" HOPWATCH_LOG_DIR="$ldir" \
+    "$COPY/bin/hopwatch" --install-recorder
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  local rplist="$FAKE_HOME/Library/LaunchAgents/com.hopwatch.recorder.plist"
+  grep -q '/opt/homebrew/bin' "$rplist"
+  grep -q "<key>HOPWATCH_LOG_DIR</key><string>$ldir</string>" "$rplist"
+  plutil -lint "$rplist" >/dev/null
+}

@@ -91,7 +91,7 @@ struct GitHubAsset: Decodable, Sendable, Identifiable {
 
     var isInstallableArchive: Bool {
         let lower = name.lowercased()
-        return lower.hasSuffix(".zip") || lower.hasSuffix(".dmg") || lower.hasSuffix(".tar.gz")
+        return lower.hasSuffix(".zip") || lower.hasSuffix(".dmg")
     }
 }
 

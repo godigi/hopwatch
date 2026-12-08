@@ -25,8 +25,8 @@ struct NetworkDetailCard: View {
             // Performance metrics grid
             metricsGrid
 
-            // Today vs Typical comparison if available
-            if let comp = comparison {
+            // Today vs Typical comparison if available and at least one metric is present
+            if let comp = comparison, hasAnyComparisonMetric(comp) {
                 Divider()
                 todayVsTypicalSection(comp)
             }
@@ -40,6 +40,10 @@ struct NetworkDetailCard: View {
                         .stroke(Color.secondary.opacity(0.15), lineWidth: 1)
                 )
         )
+    }
+
+    private func hasAnyComparisonMetric(_ comp: NetworkComparison) -> Bool {
+        comp.currentGatewayLatencyMs != nil || comp.currentLossPct != nil || comp.currentDownMbps != nil
     }
 
     private var cardTitleRow: some View {
@@ -367,7 +371,7 @@ struct NetworkDetailCard: View {
     }
 
     private var reliabilityTint: Color {
-        if memory.checkCount < 5 {
+        if memory.isLearningBaseline || memory.checkCount < 5 {
             if memory.incidentCount == 0 { return .green }
             return .orange
         }

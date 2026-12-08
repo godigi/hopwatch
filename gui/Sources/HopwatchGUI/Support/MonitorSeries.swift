@@ -181,13 +181,25 @@ enum MonitorSeries {
             return latestJitter
         }
 
+        enum Leg { case internet, gateway }
         var prevRTT: Double? = nil
+        var prevLeg: Leg? = nil
         var currentJitter: Double = 0.0
         var count = 0
 
         for s in samples {
-            guard let rtt = s.internet.rttAvgMs ?? s.gateway.rttAvgMs else { continue }
-            if let p = prevRTT {
+            let rtt: Double
+            let leg: Leg
+            if let inet = s.internet.rttAvgMs {
+                rtt = inet
+                leg = .internet
+            } else if let gw = s.gateway.rttAvgMs {
+                rtt = gw
+                leg = .gateway
+            } else {
+                continue
+            }
+            if let p = prevRTT, prevLeg == leg {
                 let diff = abs(rtt - p)
                 if count == 0 {
                     currentJitter = diff
@@ -197,6 +209,7 @@ enum MonitorSeries {
                 count += 1
             }
             prevRTT = rtt
+            prevLeg = leg
         }
         return count > 0 ? currentJitter : nil
     }

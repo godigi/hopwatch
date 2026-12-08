@@ -58,6 +58,17 @@ enum DashboardCheckEvidence {
         )
     }
 
+    private static func gradeSeverityRank(_ grade: String?) -> Int {
+        switch grade?.uppercased() {
+        case "A": return 1
+        case "B": return 2
+        case "C": return 3
+        case "D": return 4
+        case "F": return 5
+        default:  return 0
+        }
+    }
+
     static func bufferbloat(snapshot snap: RunSnapshot?) -> DashboardCheckTable.Row {
         let bb = snap?.bufferbloat
         let bbRouterGrade = bb?.gwGrade.flatMap(nonempty)
@@ -65,20 +76,34 @@ enum DashboardCheckEvidence {
         guard bbRouterGrade != nil || bbInetGrade != nil || bb?.gwDeltaMs != nil || bb?.inetDeltaMs != nil else {
             return unmeasuredRow(id: "bufferbloat", icon: "waveform.path", label: "Lag under load", snapshot: snap)
         }
+        let worstGrade: String?
+        if gradeSeverityRank(bbRouterGrade) >= gradeSeverityRank(bbInetGrade) {
+            worstGrade = bbRouterGrade ?? bbInetGrade
+        } else {
+            worstGrade = bbInetGrade ?? bbRouterGrade
+        }
+        let tone: DashboardCheckTable.GradeTone
+        switch worstGrade?.uppercased() {
+        case "A", "B": tone = .good
+        case "C":      tone = .warn
+        case "D", "F": tone = .critical
+        default:       tone = .neutral
+        }
         let bbBadge = DashboardCheckTable.GradeBadge(
-            label: bbInetGrade.map { "Grade \($0)" } ?? "Unknown",
-            tone: bbInetGrade == nil ? .neutral : ((bbInetGrade == "A" || bbInetGrade == "B") ? .good : (bbInetGrade == "C" ? .warn : .critical))
+            label: worstGrade.map { "Grade \($0)" } ?? "Unknown",
+            tone: tone
         )
+        let isWarnOrCrit = (tone == .warn || tone == .critical)
         return .init(
             id: "bufferbloat",
-            icon: bbInetGrade == nil ? "waveform.path" : (bbInetGrade == "D" || bbInetGrade == "F" ? "exclamationmark.triangle.fill" : "checkmark"),
+            icon: tone == .neutral ? "waveform.path" : (isWarnOrCrit ? "exclamationmark.triangle.fill" : "checkmark"),
             label: "Lag under load",
             measured: loadedMeasurement(label: "Router", grade: bbRouterGrade, deltaMs: bb?.gwDeltaMs),
             subvalue: loadedMeasurement(label: "Internet", grade: bbInetGrade, deltaMs: bb?.inetDeltaMs),
-            usual: "+3 ms router",
+            usual: "—",
             badge: bbBadge,
-            isWarning: bbInetGrade == "D" || bbInetGrade == "F",
-            isGood: bbInetGrade != nil && bbInetGrade != "D" && bbInetGrade != "F"
+            isWarning: isWarnOrCrit,
+            isGood: tone == .good
         )
     }
 

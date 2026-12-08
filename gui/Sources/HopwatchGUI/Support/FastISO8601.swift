@@ -62,6 +62,14 @@ enum FastISO8601 {
             return fallbackParse(string)
         }
 
+        guard m >= 1 && m <= 12,
+              d >= 1 && d <= daysInMonth(m, year: y),
+              h >= 0 && h <= 23,
+              min >= 0 && min <= 59,
+              sec >= 0 && sec <= 60 else {
+            return nil
+        }
+
         var timeStruct = tm()
         timeStruct.tm_year = Int32(y - 1900)
         timeStruct.tm_mon = Int32(m - 1)
@@ -108,6 +116,17 @@ enum FastISO8601 {
         }
 
         return Date(timeIntervalSince1970: seconds)
+    }
+
+    private static func daysInMonth(_ month: Int, year: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        case 2:
+            let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            return isLeap ? 29 : 28
+        default: return 0
+        }
     }
 
     private static func fallbackParse(_ string: String) -> Date? {

@@ -119,7 +119,7 @@ extension HopwatchCoordinator {
     /// without running a scan or touching the CLI.
     func adoptSessionStateForTesting(latestRun: RunResult? = nil, hydrated: RunDetail? = nil,
                                      speed: RunSnapshot.Speedtest? = nil, speedAt: Date? = nil,
-                                     speedNetwork: String? = nil) {
+                                     speedNetwork: String? = nil, speedVPNActive: Bool? = nil) {
         self.latestRun = latestRun
         self.scanIdentity = nil
         if let latestRun { adoptAcceptedScanIdentity(latestRun) }
@@ -127,6 +127,7 @@ extension HopwatchCoordinator {
         self.latestSpeedTest = speed
         self.latestSpeedTestAt = speedAt
         self.latestSpeedTestNetwork = speedNetwork
+        self.latestSpeedTestVPNActive = speedVPNActive
     }
 
     func handleSampleForTesting(_ sample: MonitorSample) {
@@ -142,7 +143,17 @@ extension HopwatchCoordinator {
     }
 
     /// Gallery / visual audit helper: puts a synthetic scan state in place without spawning a child CLI.
-    func adoptGalleryScanState(isScanning: Bool, depth: NetdiagRunner.Depth?, currentStep: String? = nil, alertTriggered: Bool? = nil) {
+    func adoptGalleryScanState(
+        isScanning: Bool,
+        depth: NetdiagRunner.Depth?,
+        currentStep: String? = nil,
+        alertTriggered: Bool? = nil,
+        isArrival: Bool = false,
+        networkID: String? = nil,
+        completedSteps: [String] = [],
+        planPhases: [String]? = nil,
+        speed: ScanProgress.Speed? = nil
+    ) {
         if isScanning && depth != .quick {
             self.preScanSample = self.liveSample ?? self.preScanSample
         }
@@ -150,10 +161,29 @@ extension HopwatchCoordinator {
         self.activeScanDepth = depth
         self.scanStartedAt = isScanning ? Date() : nil
         self.scanWasAlertTriggered = isScanning && (alertTriggered ?? (depth == .alertTriggered))
+        self.pendingArrivalNetworkID = (isScanning && isArrival) ? (networkID ?? self.confirmedNetworkID ?? "ssid:new-network") : nil
+        self.pendingArrivalDepth = (isScanning && isArrival) ? (depth == .quick ? .quick : .full) : nil
         progress.reset()
-        if let currentStep, isScanning {
-            let safeStep = currentStep.replacingOccurrences(of: "\"", with: "")
-            progress.ingest(line: "{\"t\":\"phase\",\"name\":\"\(safeStep)\",\"state\":\"start\"}")
+        if isScanning {
+            if let planPhases, !planPhases.isEmpty {
+                let mode = depth == .speedOnly ? "speed-only" : (depth == .quick ? "quick" : "full")
+                let quoted = planPhases.map { "\"\($0)\"" }.joined(separator: ",")
+                progress.ingest(line: "{\"t\":\"plan\",\"mode\":\"\(mode)\",\"phases\":[\(quoted)]}")
+            }
+            for step in completedSteps {
+                let safe = step.replacingOccurrences(of: "\"", with: "")
+                progress.ingest(line: "{\"t\":\"phase\",\"name\":\"\(safe)\",\"state\":\"done\",\"rc\":0,\"ms\":180}")
+            }
+            if let currentStep {
+                let safeStep = currentStep.replacingOccurrences(of: "\"", with: "")
+                progress.ingest(line: "{\"t\":\"phase\",\"name\":\"\(safeStep)\",\"state\":\"start\"}")
+            }
+            if let speed {
+                let stage = speed.stage.replacingOccurrences(of: "\"", with: "")
+                let progStr = speed.progress.map { String($0) } ?? "null"
+                let mbpsStr = speed.mbps.map { String($0) } ?? "null"
+                progress.ingest(line: "{\"t\":\"speed\",\"stage\":\"\(stage)\",\"progress\":\(progStr),\"mbps\":\(mbpsStr)}")
+            }
         }
     }
 
@@ -166,6 +196,7 @@ extension HopwatchCoordinator {
     func adoptGalleryArrivalSettled() {
         pendingArrivalNetworkID = nil
         connectionChangedAt = nil
+        events.clearSettlingForTesting()
         arrivalState = .checked(depth: .full, at: Date(), runID: nil)
         if isScanning {
             isScanning = false
@@ -194,6 +225,7 @@ extension HopwatchCoordinator {
         scanWasAlertTriggered = false
         pendingArrivalNetworkID = nil
         connectionChangedAt = nil
+        events.clearSettlingForTesting()
         arrivalState = .checked(depth: .full, at: Date(), runID: nil)
         scanTask?.cancel()
         scanTask = nil
@@ -215,6 +247,7 @@ extension HopwatchCoordinator {
         latestSpeedTest = nil
         latestSpeedTestAt = nil
         latestSpeedTestNetwork = nil
+        latestSpeedTestVPNActive = nil
         stalenessSuspended = true
     }
 

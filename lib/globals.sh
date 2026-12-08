@@ -151,6 +151,8 @@ DNS_PRIMARY_FAIL=0       # 1 = primary configured resolver timed out / failed
 DNS_FALLBACK_OK=0        # 1 = secondary configured resolver answered
 PRIMARY_DNS=""           # address of failing primary DNS resolver
 SECONDARY_DNS=""         # address of responding secondary DNS resolver
+DNS_SYS_FAIL=0           # 1 = dig succeeded on SYS_RES but macOS lookup service (mDNSResponder) failed [D7]
+DNS_SYS_FAIL_NAMES=""    # comma-separated names failing macOS lookup service while dig succeeded [D7]
 DNS_LOCAL_FAIL=0         # 1 = this Mac cannot open a UDP socket [SOCK-1]
 DNS_LOCAL_BIND=""        # "" = never checked, else ok / errno name / unavailable
 DNS_UDP_SOCKETS=""       # system-wide UDP socket count, captured at fault time

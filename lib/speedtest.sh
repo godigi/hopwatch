@@ -58,6 +58,9 @@ speedtest_will_run() {
   if [ "$QUICK" -eq 1 ] && [ "${SPEED_EXPLICIT:-0}" -eq 0 ]; then
     return 1
   fi
+  if [ "${LINK_METERED:-0}" -eq 1 ] && [ "${SPEED_EXPLICIT:-0}" -eq 0 ]; then
+    return 1
+  fi
   [ "$(speedtest_flavor)" != "none:" ] || return 1
   return 0
 }

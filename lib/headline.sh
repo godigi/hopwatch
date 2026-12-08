@@ -142,6 +142,18 @@ headline_run() {
   # reply ever came back, so there is no latency, and requiring one made the
   # row vanish in exactly the case where it is the most important thing on
   # the card (G1, "can't reach your router", still fired below it).
+  # Format a numeric value safely under C locale without leaking partial printf
+  # output on non-numeric strings (clearing LC_ALL so LC_NUMERIC=C takes effect).
+  _fmt_num() {
+    local _out
+    case "$1" in
+      '%.0f') _out="$(unset LC_ALL; LC_NUMERIC=C printf '%.0f' "$2" 2>/dev/null)" || _out="$2" ;;
+      '%.1f') _out="$(unset LC_ALL; LC_NUMERIC=C printf '%.1f' "$2" 2>/dev/null)" || _out="$2" ;;
+      *)      _out="$2" ;;
+    esac
+    printf '%s' "$_out"
+  }
+
   if [ -n "$GATEWAY" ] && [ -n "$GW_LOSS" ]; then
     # Thresholds are the shared LOSS_* constants, so a coloured row always
     # has a matching diagnosis below it. They used to diverge: the row went
@@ -154,13 +166,13 @@ headline_run() {
     local rline
     rline="$GATEWAY · ${GW_LOSS%.*}% loss"
     if [ -n "$GW_LATENCY" ]; then
-      rline="$rline · $(printf '%.1f' "$GW_LATENCY" 2>/dev/null || printf '%s' "$GW_LATENCY") ms"
+      rline="$rline · $(_fmt_num '%.1f' "$GW_LATENCY") ms"
     elif loss_at_least "$GW_LOSS" "$THRESH_ICMP_TOTAL_LOSS_PCT"; then
       rline="$rline · no replies"
     else
       rline="$rline · latency not measured"
     fi
-    [ -n "$GW_JITTER" ] && rline="$rline · ±$(printf '%.1f' "$GW_JITTER" 2>/dev/null || printf '%s' "$GW_JITTER") ms jitter"
+    [ -n "$GW_JITTER" ] && rline="$rline · ±$(_fmt_num '%.1f' "$GW_JITTER") ms jitter"
     _row "$sev" "Router" "$rline"
   fi
 
@@ -190,8 +202,8 @@ headline_run() {
       [ "$sev" = ok ] && sev=warn
     fi
     local iline
-    iline="${INET_TARGET} · $(printf '%.0f' "$INET_RTT_AVG" 2>/dev/null || printf '%s' "$INET_RTT_AVG") ms"
-    [ -n "$INET_RTT_JITTER" ] && iline="$iline · ±$(printf '%.1f' "$INET_RTT_JITTER" 2>/dev/null || printf '%s' "$INET_RTT_JITTER") ms jitter"
+    iline="${INET_TARGET} · $(_fmt_num '%.0f' "$INET_RTT_AVG") ms"
+    [ -n "$INET_RTT_JITTER" ] && iline="$iline · ±$(_fmt_num '%.1f' "$INET_RTT_JITTER") ms jitter"
     [ -n "$INET_LOSS" ] && [ "${INET_LOSS%.*}" -gt 0 ] && iline="$iline · ${INET_LOSS}% loss"
     _row "$sev" "Latency" "$iline"
   elif [ "$QUICK" -eq 1 ]; then
@@ -311,7 +323,7 @@ headline_run() {
   # WAN_DOUBLE_NAT counts home-side routers only; ISP-side 10/8 transit is
   # normal carrier routing and gets a neutral row, not a warning.
   if [ "$WAN_DOUBLE_NAT" -eq 1 ]; then
-    _row warn "NAT topology" "double-NAT · ${WAN_NAT_HOME_COUNT} routers chained"
+    _row "" "NAT topology" "double-NAT · ${WAN_NAT_HOME_COUNT} routers chained"
   elif [ "$WAN_NAT_ISP_COUNT" -gt 1 ]; then
     _row "" "NAT topology" "ISP transit via private addresses (normal)"
   fi

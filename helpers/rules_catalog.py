@@ -80,7 +80,7 @@ SCHEMA_RULES_CATALOG = 6
 
 # The repair IDs lib/repairs.sh knows (REPAIR_IDS). A rule's `repairs` list
 # may name only these; tests/test_repairs.bats checks the two lists agree.
-REPAIRS = frozenset({"quit-app", "restart-mac", "open-sign-in", "reconnect-wifi"})
+REPAIRS = frozenset({"quit-app", "restart-mac", "open-sign-in", "reconnect-wifi", "restart-lookups"})
 
 # The measurement family each rule judges — the GUI tints a report-card
 # row by this, not by severity, so a "varies"-severity rule like B1 still
@@ -330,12 +330,6 @@ RULES: list[dict[str, object]] = [
             "usually prompts macOS to choose the nearer one."
         ),
         "doc": "DIAGNOSIS-RULES.md#w3--associated-with-distant-access-point-sticky-ap",
-        "impacts": {
-            "calls": "degraded",
-            "streaming": "degraded",
-            "gaming": "degraded",
-            "vpn": "degraded",
-        },
         "fix": (
             "Toggle Wi-Fi off and back on to force macOS to associate with "
             "the closer access point."
@@ -354,11 +348,6 @@ RULES: list[dict[str, object]] = [
             "strong signal. Reconnecting prompts macOS to join the faster band."
         ),
         "doc": "DIAGNOSIS-RULES.md#w6--connected-to-slow-24-ghz-band-when-5-ghz-is-available",
-        "impacts": {
-            "calls": "degraded",
-            "browsing": "degraded",
-            "streaming": "degraded",
-        },
         "fix": (
             "Toggle Wi-Fi off and back on to prompt macOS to connect to the "
             "faster 5 GHz band."
@@ -871,6 +860,31 @@ RULES: list[dict[str, object]] = [
         "fix_target": "you",
     },
     {
+        "id": "D7",
+        "title": "macOS DNS lookup service stuck or stale",
+        "category": "dns",
+        "severity": "warn",
+        "scope": "both",
+        "blurb": (
+            "Your DNS server answered name lookups directly, but macOS's "
+            "built-in lookup service (mDNSResponder) failed to resolve the "
+            "same website. That usually means macOS is holding a stale "
+            "cached failure after waking from sleep or switching networks, "
+            "or its lookup service has wedged. Your router and internet "
+            "service are not at fault."
+        ),
+        "doc": "DIAGNOSIS-RULES.md#d7--macos-dns-lookup-service-stuck-or-stale-cache",
+        "impacts": {"calls": "degraded", "streaming": "degraded",
+                    "browsing": "degraded"},
+        "fix": (
+            "Clear your Mac's DNS cache and restart its lookup service. "
+            "If only one website still fails afterwards, try a private "
+            "browser window to rule out browser-cached DNS or an extension."
+        ),
+        "fix_target": "you",
+        "repairs": ["restart-lookups"],
+    },
+    {
         "id": "SOCK-1",
         "title": "This Mac cannot open new network connections",
         "category": "dns",
@@ -1341,7 +1355,6 @@ RULES: list[dict[str, object]] = [
             "it, is the more likely cause."
         ),
         "doc": "DIAGNOSIS-RULES.md#px-1--a-proxy-or-pac-file-is-configured",
-        "impacts": {"calls": "degraded", "gaming": "degraded", "vpn": "degraded"},
         "fix": (
             "If you set this proxy up yourself — on your own router, or "
             "in a profile on this Mac — its rules are the place to look "
@@ -1371,7 +1384,6 @@ RULES: list[dict[str, object]] = [
             "others, none of which would show up as a network problem."
         ),
         "doc": "DIAGNOSIS-RULES.md#fw-1--network-filtering-software-is-in-the-path",
-        "impacts": {"calls": "degraded", "gaming": "degraded", "vpn": "degraded"},
         "fix": (
             "If you installed this filtering or security software "
             "yourself, its own settings are the place to see what it's "
@@ -1706,7 +1718,6 @@ RULES: list[dict[str, object]] = [
             "second look if it wasn't."
         ),
         "doc": "DIAGNOSIS-RULES.md#dh-2--dhcp-handed-dns-differs-from-system-resolver",
-        "impacts": {"vpn": "degraded", "browsing": "degraded"},
         "fix": (
             "Check for a manually entered DNS server in System Settings "
             "→ Network → [your connection] → Details → DNS — clear it "
@@ -1762,25 +1773,23 @@ RULES: list[dict[str, object]] = [
     },
     {
         "id": "NAT-1",
-        "title": "Double-NAT chain",
+        "title": "Double-NAT chain (retired)",
         "category": "topology",
-        "severity": "warn",
+        "severity": "info",
         "scope": "scan",
+        # RETIRED. No add_diag call site emits NAT-1 any more; chained routers
+        # are routine on mesh, ISP modem+router, apartment, and hotel setups
+        # and are reported passively via wan.double_nat telemetry. This entry
+        # remains so historical stored runs that recorded NAT-1 still resolve.
         "blurb": (
-            "More than one router in your home is chained together, each "
-            "doing its own network address translation. That breaks "
-            "anything that needs an incoming connection to reach a "
-            "specific device — games, Plex, Steam in-home streaming, "
-            "video doorbells — because the connection gets lost "
-            "between the routers. Putting the outer router into bridge "
-            "or access-point mode usually fixes it."
+            "Retired: current versions report double-NAT passively in NAT "
+            "topology telemetry instead of raising a warning or alert. Older "
+            "reports flagged multiple chained routers because inbound port "
+            "forwarding and self-hosted services can fail between routers, "
+            "though everyday browsing, calls, streaming, gaming, and outbound "
+            "VPNs work normally."
         ),
         "doc": "DIAGNOSIS-RULES.md#nat-1--double-nat-detected",
-        # Double NAT breaks inbound connections (hosting, incoming port forwarding)
-        # but modern multiplayer connects outbound to dedicated game servers, so
-        # actual gameplay ping and latency are unaffected. VPN tunnels (especially
-        # incoming peer tunnels or strict corporate endpoints) may face traversal issues.
-        "impacts": {"vpn": "degraded"},
         "fix": (
             "Log into the outer router's admin page and switch it to "
             "\"bridge mode\" or \"access point mode\" so the inner "

@@ -23,6 +23,7 @@ line onto its neighbours (events.fold_identity).
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sys
@@ -85,12 +86,26 @@ def main() -> int:
         path = sys.argv[2]
         if not os.path.isfile(path):
             return 0
+        lock_handle = None
         try:
+            lock_handle = open(path + ".lock", "a+", encoding="utf-8")
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
             with open(path, "a", encoding="utf-8") as handle:
                 handle.write(json.dumps(journal_line(), separators=(",", ":"),
                                         default=str) + "\n")
+                handle.flush()
         except OSError:
             return 1
+        finally:
+            if lock_handle is not None:
+                try:
+                    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    lock_handle.close()
+                except OSError:
+                    pass
         return 0
     print("repair_emit.py: usage: repair_emit.py result | journal PATH",
           file=sys.stderr)

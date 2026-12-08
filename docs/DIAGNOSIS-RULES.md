@@ -442,6 +442,15 @@ paper over this would have been the wrong fix in the wrong file.
 - **Guidance only.** Changing DNS needs admin rights and writes system network state, and the project is sudo-free and read-only by contract. Hopwatch says so in the summary.
 - **Relationship to `D1`, `D3` and `D5`.** They describe the same fault and used to end in a different remedy (restart the router / update your DNS settings). Two paragraphs telling the user different things is worse than one, and suppressing them would lose a rule ID that history, alerts and the app's attribution key on. So all three still fire, with their rule, severity and observation unchanged, but when `D6` fires they stop at the observation and `D6` carries the only remedy (router restart first, then the switch). When `D6` does not fire, their text is unchanged.
 
+### D7 — macOS DNS lookup service stuck or stale cache
+
+- **Trigger (scan):** `DNS_SYS_FAIL == 1` — the configured primary DNS server (`SYS_RES`) resolved a probed hostname via direct `dig`, while macOS's own lookup service (`mDNSResponder`, queried via `dscacheutil -q host -a name`) returned no address for that same hostname — and neither `SOCK-1` nor `CP-1` is firing. When `TARGET` is a bare apex domain (e.g. `amazon.com`), `www.<TARGET>` is also checked whenever `SYS_RES` resolves it, catching stale negative cache entries on the `www.` redirect target.
+- **Trigger (monitor):** on a medium-tier cycle where `dig` resolved `cloudflare.com` via the system resolver (`MON_DNS_OK == 1`), `dscacheutil` failed to resolve `cloudflare.com` twice in a row (`MON_DNS_SYS_FAIL == 1`), and neither `SOCK-1` nor `CP-1` is firing.
+- **Severity:** `warn`.
+- **Repair offered:** `restart-lookups` (flushes the macOS DNS cache and sends `SIGHUP` to `mDNSResponder`, asking for an administrator password).
+- **Why it exists.** `dig @<server>` bypasses `mDNSResponder`, whereas browsers, `curl`, and every macOS app resolve through `mDNSResponder`. After sleep/wake or network transitions, `mDNSResponder` can cache a long-lived `No Such Record` entry (or wedge entirely) while direct `dig` probes stay green — leaving websites broken in Chrome while Hopwatch reported everything healthy.
+- **Impact:** browsing, calls, and streaming `degraded`.
+
 ### SOCK-1 — This Mac cannot open new network connections
 
 - **Trigger:** `DNS_LOCAL_FAIL == 1` (scan) / `MON_DNS_LOCAL_FAIL == 1` (monitor). It is set only after a DNS probe came back empty, by either of two independent signals: `helpers/sockcheck.py` could not bind a UDP socket to port 0 (it prints the errno name, e.g. `EADDRNOTAVAIL`), or `dig`'s own stderr said `socket_bind` / `address not available`. A healthy run, in which every lookup is answered, never runs the check.
@@ -1205,18 +1214,20 @@ unprivileged process, from the router dropping them.
 
 ### NAT-1 — Double-NAT detected
 
-- Trigger: traceroute path has > 1 consecutive RFC1918 hops before the
-  first CGNAT (`100.64/10`) or public address. Emitted by
+> **RETIRED — NAT-1 is no longer emitted as a diagnosis or alert.** This section
+> stays because historical stored runs recorded `NAT-1` and `--rules-catalog`
+> still titles and explains them; new runs will not emit `NAT-1`.
+
+- Former trigger: traceroute path had > 1 consecutive home-side RFC1918 hops
+  before the first CGNAT (`100.64/10`) or public address, detected by
   `lib/wan.sh::wan_double_nat_run` (pure parse over `TRACE_LINES`).
-- Severity: `warn`.
-- Evidence: the RFC1918 chain printed in order.
-- Recommendation: if you control multiple routers in the chain, put
-  the inner one(s) in bridge/AP mode. UPnP and per-app port forwarding
-  generally don't survive a double-NAT path.
-- Caveat: ISPs sometimes use `10/8` for their internal transit, so a
-  detected "chain" may include hops you can't influence. The diagnosis
-  text prints the full chain so the user can identify which hops are
-  in their own house vs the ISP's network.
+- Former severity: `warn`.
+- Current behavior: chained home-side routers are routine on mesh Wi-Fi, ISP
+  modem+router combos, apartments, and hotels, and do not break everyday
+  browsing, calls, streaming, gaming, or outbound VPNs. Double NAT continues to
+  be reported passively in `wan.double_nat` telemetry (JSON, the GUI Technical
+  Detail panel, and the neutral NAT topology report-card row) without raising
+  a warning, alert, or VPN degradation.
 
 ### UP-1 — UPnP / NAT-PMP is enabled
 

@@ -13,7 +13,22 @@ struct ActivityDetailCard: View {
     @State private var copied = false
 
     private var explanation: PlainExplanation {
-        PlainEnglishTranslator.translate(ruleId: entry.ruleID, summary: entry.summary)
+        PlainEnglishTranslator.translate(ruleId: entry.ruleID, kind: entry.kind, summary: entry.summary)
+    }
+
+    private var isRoutineEvent: Bool {
+        if let ruleID = entry.ruleID {
+            let sev = coordinator.rulesCatalog.catalog?[ruleID]?.severity
+            return sev == "info"
+        }
+        switch entry.kind {
+        case "gap", "wifi-roamed", "wifi-network-changed", "public-ip-changed",
+             "isp-changed", "country-changed", "vpn-connected", "rule-cleared",
+             "repair-succeeded":
+            return true
+        default:
+            return false
+        }
     }
 
     private var catalogRule: RulesCatalog.Rule? {
@@ -85,7 +100,9 @@ struct ActivityDetailCard: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        Text(copied ? "Report Copied" : "Copy Incident Report")
+                        Text(copied
+                             ? (isRoutineEvent ? "Details Copied" : "Report Copied")
+                             : (isRoutineEvent ? "Copy Event Details" : "Copy Incident Report"))
                     }
                     .font(.caption2.weight(.medium))
                 }
@@ -106,6 +123,8 @@ struct ActivityDetailCard: View {
             hogDiagnosticView
         } else if entry.kind == "public-ip-changed" || entry.summary.contains("Public IP") {
             publicIPDiagnosticView
+        } else if entry.fromValue != nil || entry.toValue != nil {
+            genericTransitionDiagnosticView
         } else if let blurb = catalogRule?.blurb, !blurb.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Technical Analysis")
@@ -235,6 +254,53 @@ struct ActivityDetailCard: View {
         }
     }
 
+    // MARK: - Generic Transition Context (ISP / Country / Wi-Fi)
+    private var genericTransitionDiagnosticView: some View {
+        let (heading, fromLabel, toLabel): (String, String, String) = {
+            switch entry.kind {
+            case "isp-changed":
+                return ("Provider Transition", "Previous ISP:", "New ISP:")
+            case "country-changed":
+                return ("Location Transition", "Previous Country:", "New Country:")
+            case "wifi-network-changed":
+                return ("Network Transition", "Previous Network:", "New Network:")
+            default:
+                return ("Transition", "From:", "To:")
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(heading)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                if let from = entry.fromValue {
+                    GridRow {
+                        Text(fromLabel)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(from)
+                            .font(.caption)
+                            .textSelection(.enabled)
+                    }
+                }
+                if let to = entry.toValue {
+                    GridRow {
+                        Text(toLabel)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(to)
+                            .font(.caption.weight(.semibold))
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .padding(6)
+            .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
+
     // MARK: - Timing Summary
     private var timingSummary: some View {
         HStack(spacing: 6) {
@@ -251,8 +317,10 @@ struct ActivityDetailCard: View {
     // MARK: - Clipboard Action
     private func copyToClipboard() {
         var lines: [String] = []
-        lines.append("### Hopwatch Network Incident Report")
-        lines.append("- **Condition:** \(explanation.title)" + (entry.ruleID.map { " [\($0)]" } ?? ""))
+        lines.append(isRoutineEvent ? "### Hopwatch Network Activity Event" : "### Hopwatch Network Incident Report")
+        lines.append(isRoutineEvent
+                     ? "- **Event:** \(explanation.title)"
+                     : "- **Condition:** \(explanation.title)" + (entry.ruleID.map { " [\($0)]" } ?? ""))
         lines.append("- **Summary:** \(entry.summary)")
         lines.append("- **Recorded:** \(entry.latest.formatted(date: .abbreviated, time: .standard))")
         if entry.occurrences > 1 || entry.totalDuration != nil {
@@ -262,8 +330,20 @@ struct ActivityDetailCard: View {
             }
             lines.append("- **Frequency:** \(timing)")
         }
-        if let network = coordinator.wifiDisplayName, !network.isEmpty {
-            lines.append("- **Network:** \(network)")
+        let isCurrentNetwork: Bool = {
+            guard let entryNet = entry.network, !entryNet.isEmpty,
+                  let live = coordinator.confirmedNetworkID else { return false }
+            return coordinator.runIsForNetwork(entryNet, live: live)
+        }()
+        if let entryNet = entry.network, !entryNet.isEmpty {
+            let networkName: String = if isCurrentNetwork, let liveName = coordinator.wifiDisplayName, !liveName.isEmpty {
+                liveName
+            } else {
+                coordinator.history.displayName(for: entryNet)
+            }
+            if !networkName.isEmpty {
+                lines.append("- **Network:** \(networkName)")
+            }
         }
         if let extra = entry.extraDetail, !extra.isEmpty {
             if extra.hasPrefix("IP: ") {
@@ -271,8 +351,13 @@ struct ActivityDetailCard: View {
             } else {
                 lines.append("- **Service Provider (ISP):** \(extra)")
             }
-        } else if let isp = coordinator.currentPublicInfo?.isp, !isp.isEmpty {
+        } else if isCurrentNetwork, let isp = coordinator.currentPublicInfo?.isp, !isp.isEmpty {
             lines.append("- **Service Provider (ISP):** \(isp)")
+        } else if let entryNet = entry.network, !entryNet.isEmpty,
+                  let historicalISP = coordinator.history.mergedNetworks.first(where: {
+                      coordinator.history.canonicalID($0.id) == coordinator.history.canonicalID(entryNet)
+                  })?.isps.first, !historicalISP.isEmpty {
+            lines.append("- **Service Provider (ISP):** \(historicalISP)")
         }
         if let from = entry.fromValue, let to = entry.toValue {
             let transitionLabel: String
