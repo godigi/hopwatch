@@ -29,7 +29,7 @@ if [ "$OS_VER" -lt 14 ]; then
   die "Hopwatch requires macOS 14 Sonoma or newer (current: $(sw_vers -productVersion))."
 fi
 
-bold "⚡ Installing Hopwatch for macOS..."
+bold "==> Installing Hopwatch for macOS..."
 
 # Determine install destination
 if [ -w "/Applications" ]; then
@@ -186,8 +186,8 @@ fi
 # ── Launch ───────────────────────────────────────────────────────────────
 open "$TARGET_APP"
 
-green "✔ Hopwatch successfully installed to $TARGET_APP"
+green "==> Hopwatch installed to $TARGET_APP"
 printf '\n'
-bold "  Menu Bar:  Look for the ● indicator in your top macOS menu bar"
+bold "  Menu Bar:  Hopwatch is now running in your menu bar"
 bold "  Terminal:  Run 'hopwatch' or 'hopwatch --quick' from any terminal"
 printf '\n'

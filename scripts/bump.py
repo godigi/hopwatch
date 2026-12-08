@@ -418,7 +418,7 @@ def main() -> int:
             run_cmd(["git", "tag", "-a", tag_name, "-m", f"Release {tag_name}"])
             print(f"Created tag: {tag_name}")
 
-    print(f"\n🎉 Successfully bumped version to {next_version}!")
+    print(f"\nBumped version to {next_version}.")
     return 0
 
 
