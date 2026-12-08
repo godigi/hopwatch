@@ -22,7 +22,7 @@ jobs:
     # The limit includes the prod1 CI slot wait (up to 45 min).
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run shellcheck
         env:
           SHELLCHECK_OPTS: -x
