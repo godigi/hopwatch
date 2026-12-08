@@ -8,6 +8,8 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
 
 ## [Unreleased]
 
+## [1.25.0] - 2026-12-08
+
 ### Added
 - **macOS DNS Lookup Service Detector (`D7`) & `restart-lookups` Repair (`lib/common.sh`, `lib/dns.sh`, `lib/diagnosis.sh`, `lib/monitor.sh`, `lib/repairs.sh`, `helpers/rules_catalog.py`, `HopwatchCoordinator+Repairs`, `HopAttributionResolver`, `PlainEnglishTranslator`, `AlertDefinitions`)**:
   - Added `dns_sys_lookup` (`dscacheutil -q host -a name`) alongside direct `dig` probes so scans and the continuous monitor detect when configured DNS servers answer normally while macOS's lookup service (`mDNSResponder`) fails or serves a stale negative cache entry — including checking `www.<TARGET>` when targeting an apex domain (e.g. `amazon.com`).
@@ -491,8 +493,9 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
      history lives in docs/CHANGELOG-archive.md, which tests/test_changelog.bats
      does not read. -->
 
-[Unreleased]: https://github.com/godigi/hopwatch/compare/v1.24.2...HEAD
-[1.24.2]: https://github.com/godigi/hopwatch/releases/tag/v1.24.2
+[Unreleased]: https://github.com/godigi/hopwatch/compare/v1.25.0...HEAD
+[1.25.0]: https://github.com/godigi/hopwatch/releases/tag/v1.25.0
+[1.24.2]: https://github.com/godigi/hopwatch/commit/a94ac6d9fb4daf70b70332383ccf1bcb5136ed61
 [1.24.1]: https://github.com/godigi/hopwatch/commit/90c585258020c9109c4d4159311a5cbe501ad329
 [1.24.0]: https://github.com/godigi/hopwatch/commit/c8f842fd1fb1119b36e7b5e1b34722d80be00d76
 [1.23.1]: https://github.com/godigi/hopwatch/commit/3b79c6c402610411cf75d24e4e4a4569bbe96fc8
