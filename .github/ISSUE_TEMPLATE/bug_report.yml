@@ -33,14 +33,14 @@ body:
     attributes:
       label: "Hopwatch Version"
       description: "Run `hopwatch --version` or check About Hopwatch."
-      placeholder: "e.g. 1.2.0"
+      placeholder: "e.g. 1.24.2"
     validations:
       required: true
   - type: input
     id: macos_version
     attributes:
       label: "macOS Version & Architecture"
-      placeholder: "e.g. macOS 15.0 Sequoia (Apple Silicon M3 Max)"
+      placeholder: "e.g. macOS 15.4 Sequoia / macOS 26 Tahoe (Apple Silicon M3)"
     validations:
       required: true
   - type: textarea

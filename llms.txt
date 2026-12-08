@@ -4,7 +4,7 @@
 
 - Repository: https://github.com/godigi/hopwatch
 - License: MIT
-- Platforms: macOS 14+ (Sonoma, Sequoia) on Apple Silicon & Intel
+- Platforms: macOS 14+ (Sonoma, Sequoia, Tahoe) on Apple Silicon & Intel
 - Distribution: Homebrew Cask (`brew install --cask hopwatch`), DMG download, 1-line curl installer
 
 ## Overview

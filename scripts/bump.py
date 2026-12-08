@@ -79,6 +79,36 @@ def get_commit_bodies_since_tag(tag: str | None) -> list[str]:
     return [entry.strip() for entry in output.split("\x1e") if entry.strip()]
 
 
+_NON_RELEASABLE_RE = re.compile(
+    r"^(?:ci|docs|chore|test|style|build)(?:\([^)]+\))?:",
+    re.IGNORECASE,
+)
+
+
+def has_releasable_commits(commits: list[str], bodies: list[str] | None = None) -> bool:
+    """Return True if at least one commit warrants a public release in CI mode.
+
+    Purely internal commits (`ci:`, `docs:`, `chore:`, `test:`, `style:`, `build:`)
+    without a breaking-change marker do not cut a public release on their own, so
+    the GitHub Releases page stays focused on user-facing changes. Any `feat:`,
+    `fix:`, `perf:`, `refactor:`, `revert:`, breaking change, or non-prefixed
+    commit still triggers a release.
+    """
+    for body in (bodies or []):
+        if re.search(r"(?m)^BREAKING[ -]CHANGE:", body):
+            return True
+
+    for commit in commits:
+        parts = commit.split(" ", 1)
+        subject = parts[1] if len(parts) > 1 else commit
+        if "BREAKING CHANGE" in subject or re.search(r"^[a-zA-Z]+(\([^\)]+\))?!:", subject):
+            return True
+        if not _NON_RELEASABLE_RE.match(subject):
+            return True
+
+    return False
+
+
 def detect_bump_type(commits: list[str], bodies: list[str] | None = None) -> str:
     """Analyze commit subjects and optional full commit messages to detect major, minor, or patch."""
     has_breaking = False
@@ -283,6 +313,12 @@ def main() -> int:
     bump_type = args.type
     if bump_type == "auto":
         bodies = get_commit_bodies_since_tag(latest_tag)
+        if args.ci and not has_releasable_commits(commits, bodies=bodies):
+            print(
+                f"Only internal commits (ci/docs/chore/test/style/build) since "
+                f"{latest_tag or current_version}; skipping CI release."
+            )
+            return 0
         bump_type = detect_bump_type(commits, bodies=bodies)
 
     next_version = calculate_next_version(current_version, bump_type)

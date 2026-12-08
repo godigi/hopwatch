@@ -1,6 +1,6 @@
 # Hopwatch Visual Tour & Screenshots
 
-Hopwatch is designed for macOS Sonoma and Sequoia, offering both a compact menu bar companion and a detailed multi-tab diagnostic window. It natively supports macOS system appearances in both Dark and Light modes.
+Hopwatch is designed for macOS 14+ (Sonoma, Sequoia, and Tahoe), offering both a compact menu bar companion and a detailed multi-tab diagnostic window. It natively supports macOS system appearances in both Dark and Light modes.
 
 ---
 

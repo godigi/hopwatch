@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/hopwatch-icon.png" width="128" height="128" alt="Hopwatch App Icon" style="border-radius: 28px; box-shadow: 0 8px 24px rgba(0,0,0,0.12);" />
+<img src="assets/hopwatch-icon.png" width="128" height="128" alt="Hopwatch App Icon" />
 
 # Hopwatch
 
@@ -10,7 +10,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/godigi/hopwatch?style=flat-square&color=007AFF)](https://github.com/godigi/hopwatch/releases/latest)
 [![Tests](https://img.shields.io/github/actions/workflow/status/godigi/hopwatch/bats.yml?style=flat-square&label=tests)](https://github.com/godigi/hopwatch/actions/workflows/bats.yml)
 [![ShellCheck](https://img.shields.io/github/actions/workflow/status/godigi/hopwatch/shellcheck.yml?style=flat-square&label=shellcheck)](https://github.com/godigi/hopwatch/actions/workflows/shellcheck.yml)
-[![macOS](https://img.shields.io/badge/macOS-14%2B%20Sonoma%20%7C%20Sequoia-lightgrey?style=flat-square&logo=apple)](https://github.com/godigi/hopwatch#requirements)
+[![macOS](https://img.shields.io/badge/macOS-14%2B-lightgrey?style=flat-square&logo=apple)](https://github.com/godigi/hopwatch#requirements)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](./LICENSE)
 
 <br />
@@ -22,8 +22,26 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/dropdown-dark.png" width="340" alt="Hopwatch Menu Bar Dropdown" style="border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.12); margin-right: 12px;" />
-  <img src="docs/assets/home-dark.png" width="460" alt="Hopwatch Dashboard Overview" style="border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.12);" />
+  <a href="#quick-install">Quick Install</a> &nbsp;·&nbsp;
+  <a href="docs/SCREENSHOTS.md">Screenshots</a> &nbsp;·&nbsp;
+  <a href="#usage">CLI Usage</a> &nbsp;·&nbsp;
+  <a href="#diagnosis-rules">Diagnosis Rules</a> &nbsp;·&nbsp;
+  <a href="docs/README.md">Docs</a> &nbsp;·&nbsp;
+  <a href="#frequently-asked-questions">FAQ</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dropdown-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/dropdown-light.png" />
+    <img src="docs/assets/dropdown-dark.png" width="340" alt="Hopwatch Menu Bar Dropdown" />
+  </picture>
+  &nbsp;&nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/home-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/home-light.png" />
+    <img src="docs/assets/home-dark.png" width="460" alt="Hopwatch Dashboard Overview" />
+  </picture>
 </p>
 
 <p align="center">
@@ -76,6 +94,47 @@ brew install --cask hopwatch
 curl -fsSL https://raw.githubusercontent.com/godigi/hopwatch/main/install.sh | bash
 ```
 Or with Homebrew bash bootstrap: `curl -fsSL https://raw.githubusercontent.com/godigi/hopwatch/main/install.sh | bash -s -- --prefix ~/.local/bin`
+
+If you'd rather read the script before piping it to a shell — a reasonable
+habit — clone instead:
+
+```sh
+git clone https://github.com/godigi/hopwatch.git
+cd hopwatch
+./install.sh
+```
+
+Run from inside a clone, `install.sh` points the symlink at that clone and
+never touches the network.
+
+<details>
+<summary>Installer options and uninstall</summary>
+
+```sh
+install.sh --prefix DIR    # where to put the symlink
+                           # default: /usr/local/bin if writable, else ~/bin
+install.sh --no-brew       # skip the bash 5 bootstrap
+install.sh --uninstall     # remove the symlink; keeps the checkout and ~/hopwatch
+```
+
+When piping, flags go after `-s --`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/godigi/hopwatch/main/install.sh \
+  | bash -s -- --prefix ~/.local/bin
+```
+
+`HOPWATCH_SRC` overrides the checkout location, `HOPWATCH_REPO` the clone URL.
+
+To remove Hopwatch entirely:
+
+```sh
+hopwatch --uninstall-recorder           # if you installed the background recorder LaunchAgent
+~/.local/share/hopwatch/install.sh --uninstall
+rm -rf ~/.local/share/hopwatch ~/hopwatch
+```
+
+</details>
 
 ---
 
@@ -150,48 +209,6 @@ No single tool combines local Wi-Fi radio health, multi-hop latency attribution,
 * **vs. PeakHour 6 ($19.99/yr or $59.99 lifetime):** PeakHour is a commercial macOS menu bar app that tracks router throughput and connection quality. Hopwatch is 100% free and open-source (MIT), requires no account or subscription, includes a headless scriptable CLI (`hopwatch --json` / `--expert`) that integrates into shell scripts and launchd, runs 40+ deep Unix diagnostic checks, and offers 1-click sanitized/redacted sharing for ISP support tickets.
 * **vs. Stats & iStat Menus:** Menu bar resource monitors display raw bandwidth throughput (MB/s up/down). However, high bandwidth does not mean a healthy connection, and a stalled link will simply show 0 KB/s without explaining why. Hopwatch measures *quality* (latency, jitter, packet loss, DNS resolution) to show why your connection actually failed.
 * **vs. Apple's Built-in Tools (`networkQuality` & Wireless Diagnostics):** macOS includes `networkQuality` (RPM responsiveness) and Wireless Diagnostics. However, `networkQuality` has no menu bar UI, continuous monitoring, or outage history, while Wireless Diagnostics produces multi-megabyte `sysdiagnose` tarballs meant for Apple engineers. Hopwatch translates low-level Darwin diagnostics into actionable, plain-English fixes in seconds.
-
-
-If you'd rather read the script before piping it to a shell — a reasonable
-habit — clone instead:
-
-```sh
-git clone https://github.com/godigi/hopwatch.git
-cd hopwatch
-./install.sh
-```
-
-Run from inside a clone, `install.sh` points the symlink at that clone and
-never touches the network.
-
-<details>
-<summary>Options and uninstall</summary>
-
-```sh
-install.sh --prefix DIR    # where to put the symlink
-                           # default: /usr/local/bin if writable, else ~/bin
-install.sh --no-brew       # skip the bash 5 bootstrap
-install.sh --uninstall     # remove the symlink; keeps the checkout and ~/hopwatch
-```
-
-When piping, flags go after `-s --`:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/godigi/hopwatch/main/install.sh \
-  | bash -s -- --prefix ~/.local/bin
-```
-
-`HOPWATCH_SRC` overrides the checkout location, `HOPWATCH_REPO` the clone URL.
-
-To remove Hopwatch entirely:
-
-```sh
-hopwatch --uninstall-recorder           # if you installed the background recorder LaunchAgent
-~/.local/share/hopwatch/install.sh --uninstall
-rm -rf ~/.local/share/hopwatch ~/hopwatch
-```
-
-</details>
 
 ### Requirements
 
