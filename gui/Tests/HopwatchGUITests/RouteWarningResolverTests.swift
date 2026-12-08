@@ -292,4 +292,31 @@ import Testing
         #expect(SignalScale.distanceGuidance(forRSSI: -43) == nil)
         #expect(SignalScale.distanceGuidance(forRSSI: -43, scale: nil) == nil)
     }
+
+    @Test func wifiOnlyScanWarningDoesNotBlameInternetHop() {
+        let degraded = StageResolver.DegradedSnapshot(
+            headline: "Calls & gaming may lag",
+            subtitle: "38 ms ping · 1ms jitter (idle)",
+            isCritical: false,
+            affectedActivities: ["Calls", "Gaming"]
+        )
+        let result = RouteWarningResolver.resolve(
+            linkUp: true,
+            isWiFi: true,
+            stage: .degraded(degraded),
+            firedCategories: ["wifi"],
+            gwLoss: 0.0,
+            gwPing: 4.0,
+            gwJitter: 1.0,
+            inetLoss: 0.0,
+            inetPing: 38.0,
+            inetJitter: 1.0,
+            hasRecentRoam: false,
+            wifiRuleTint: .yellow
+        )
+
+        #expect(!result.internetWarn)
+        #expect(!result.routerWarn)
+        #expect(result.culpritHop == nil)
+    }
 }

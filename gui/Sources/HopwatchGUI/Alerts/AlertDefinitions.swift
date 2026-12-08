@@ -119,7 +119,7 @@ struct AlertDefinition: Identifiable, Sendable {
     /// that reaches the taskbar dropdown (mini menu), drives the menu-bar
     /// health status dot, and updates the status headline.
     ///
-    /// Non-urgent advisories (such as Double NAT, DHCP lease countdown,
+    /// Non-urgent advisories (such as DHCP lease countdown,
     /// clock drift, and baseline speed regressions) are reported in the
     /// Dashboard findings, check tables, and diagnostic run reports, but
     /// do not hijack the taskbar dropdown's hero status card.
@@ -158,7 +158,7 @@ struct AlertDefinition: Identifiable, Sendable {
             // P1 (DNS and internet both down) is "No internet connection", which
             // `connection-lost` already raises: listing it here too raised two
             // alerts and two notifications for one fault.
-            rules: ["D1", "CONN-1", "D3", "D4", "V6-2", "SOCK-1"],
+            rules: ["D1", "D7", "CONN-1", "D3", "D4", "V6-2", "SOCK-1"],
             dwell: 30, cooldown: 1800, resolves: true, scanOnly: false,
             lossLeg: nil, oncePerNetwork: false,
             caption: "Confirms for 30 seconds before alerting, then waits 30 minutes before repeating.",
@@ -232,15 +232,6 @@ struct AlertDefinition: Identifiable, Sendable {
             lossLeg: nil, oncePerNetwork: false,
             caption: "Checked only during a full check; won't repeat for 12 hours.",
             interimBody: "", isUrgent: false),
-
-        AlertDefinition(
-            id: "double-nat", title: "Two routers connected (Double NAT)",
-            rules: ["NAT-1"],
-            dwell: 0, cooldown: 86_400, resolves: true, scanOnly: true,
-            lossLeg: nil, oncePerNetwork: true,
-            caption: "Checked only during a full check; fires once per network, then won't repeat for 24 hours.",
-            interimBody: "Two routers are chained together in your home, which can cause gaming and VPN issues.",
-            isUrgent: false),
 
         AlertDefinition(
             id: "browser-desync", title: "Browser needs relaunch",

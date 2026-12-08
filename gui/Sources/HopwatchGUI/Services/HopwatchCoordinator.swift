@@ -50,7 +50,10 @@ final class HopwatchCoordinator {
     let repairRunner: RepairRunner
 
     init(repairRunner: @escaping RepairRunner = { id, params in
-             try await NetdiagRunner.repair(id: id, params: params)
+             if HopwatchCoordinator.isCompiledAdminRepair(id) {
+                 return await HopwatchCoordinator.runCompiledAdminRepair(id: id)
+             }
+             return try await NetdiagRunner.repair(id: id, params: params)
          },
          eventLog: EventStore? = nil) {
         self.repairRunner = repairRunner
@@ -88,6 +91,8 @@ final class HopwatchCoordinator {
     var latestSpeedTest: RunSnapshot.Speedtest?
     var latestSpeedTestAt: Date?
     var latestSpeedTestNetwork: String?
+    /// Whether VPN was active when `latestSpeedTest` was measured (`nil` if unknown, e.g. from older history).
+    var latestSpeedTestVPNActive: Bool?
     var requestedDestination: MainDestination?
     var scanWasAlertTriggered = false
     var preScanSample: MonitorSample?
@@ -123,6 +128,7 @@ final class HopwatchCoordinator {
     var pendingArrivalNetworkID: String?
     var pendingArrivalDepth: ArrivalDepth?
     var pendingArrivalDecline: DeclineReason?
+    var pendingArrivalPriorState: ArrivalState?
     /// Arrival state for networks known only by a private/link-local
     /// gateway IP (`gw:192.168.1.1`). Never persisted — see
     /// `setArrivalState` — and emptied at every connection boundary
@@ -201,6 +207,11 @@ final class HopwatchCoordinator {
     var staleWatchTask: Task<Void, Never>?
     var stalenessSuspended = false
 
+    @ObservationIgnored
+    private var workspaceObservers: [NSObjectProtocol] = []
+    @ObservationIgnored
+    private var defaultObservers: [NSObjectProtocol] = []
+
     let log = Logger(subsystem: "com.godigi.hopwatch", category: "coordinator")
 
     func advanceConnectionGeneration() {
@@ -233,14 +244,14 @@ final class HopwatchCoordinator {
 
         events.start()
         observeWorkspace()
-        NotificationCenter.default.addObserver(
+        defaultObservers.append(NotificationCenter.default.addObserver(
             forName: .netdiagWillTerminate, object: nil, queue: nil
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.stop()
                 self?.eventLog.flush()
             }
-        }
+        })
 
         Task {
             await alerts.refreshAuthorization()
@@ -290,6 +301,20 @@ final class HopwatchCoordinator {
     func stop() {
         updateCheckTask?.cancel()
         staleWatchTask?.cancel()
+        repairTask?.cancel()
+        repairTask = nil
+        for token in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+        }
+        workspaceObservers.removeAll()
+        for token in defaultObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        defaultObservers.removeAll()
+        // Synchronously revert any persisted `.checking` arrival state before
+        // cancelling the scan task so quitting mid-arrival never strands the
+        // network in `.checking` for 345s on relaunch.
+        clearPendingArrival(failed: false)
         scanTask?.cancel()
         monitor.stop()
         events.stop()
@@ -406,6 +431,9 @@ final class HopwatchCoordinator {
         if identityChanged {
             lastAssociatedSSID = nil
             lastKnownPublicInfo = nil
+            if let currentID = resolvedNetworkID(for: sample) {
+                alerts.networkChanged(to: currentID)
+            }
         }
         if sample.publicInfo.captivePortal == true {
             lastKnownPublicInfo = nil
@@ -587,45 +615,45 @@ final class HopwatchCoordinator {
 
     private func observeWorkspace() {
         let nc = NSWorkspace.shared.notificationCenter
-        nc.addObserver(forName: NSWorkspace.screensDidSleepNotification,
+        workspaceObservers.append(nc.addObserver(forName: NSWorkspace.screensDidSleepNotification,
                        object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard Defaults.pauseOnDisplaySleep else { return }
                 self?.monitor.pause(reason: "the display is asleep")
-                self?.heartbeat.pause()
+                self?.heartbeat.pause(reason: "the display is asleep")
                 self?.syncAlertPauseState()
             }
-        }
-        nc.addObserver(forName: NSWorkspace.screensDidWakeNotification,
+        })
+        workspaceObservers.append(nc.addObserver(forName: NSWorkspace.screensDidWakeNotification,
                        object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.events.markSettling()
                 self?.monitor.resume(reason: "the display is asleep")
-                self?.heartbeat.resume()
+                self?.heartbeat.resume(reason: "the display is asleep")
                 self?.syncAlertPauseState()
             }
-        }
-        nc.addObserver(forName: NSWorkspace.willSleepNotification,
+        })
+        workspaceObservers.append(nc.addObserver(forName: NSWorkspace.willSleepNotification,
                        object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.monitor.pause(reason: "your Mac is asleep")
-                self?.heartbeat.pause()
+                self?.heartbeat.pause(reason: "your Mac is asleep")
                 self?.syncAlertPauseState()
             }
-        }
-        nc.addObserver(forName: NSWorkspace.didWakeNotification,
+        })
+        workspaceObservers.append(nc.addObserver(forName: NSWorkspace.didWakeNotification,
                        object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.events.markSettling()
                 self?.invalidateCurrentConnection()
                 self?.monitor.resume(reason: "your Mac is asleep")
-                self?.heartbeat.resume()
+                self?.heartbeat.resume(reason: "your Mac is asleep")
                 if Defaults.monitoringEnabled { self?.monitor.restart() }
                 self?.syncAlertPauseState()
                 await self?.history.load()
             }
-        }
-        NotificationCenter.default.addObserver(
+        })
+        defaultObservers.append(NotificationCenter.default.addObserver(
             forName: .NSProcessInfoPowerStateDidChange,
             object: nil,
             queue: .main
@@ -636,19 +664,17 @@ final class HopwatchCoordinator {
                     self?.applyCadenceSettings()
                 }
             }
-        }
+        })
     }
 
     func evaluateBatteryPauseState() {
         let shouldPause = Defaults.pauseOnBattery && PowerSourceHelper.isLowBattery
         if shouldPause {
             monitor.pause(reason: "low battery")
-            heartbeat.pause()
+            heartbeat.pause(reason: "low battery")
         } else {
             monitor.resume(reason: "low battery")
-            if !monitor.isPausedForAnyReason {
-                heartbeat.resume()
-            }
+            heartbeat.resume(reason: "low battery")
         }
         syncAlertPauseState()
     }

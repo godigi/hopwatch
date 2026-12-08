@@ -137,15 +137,29 @@ struct LiveView: View {
     private var stateBanner: some View {
         if !appSettings.monitoringEnabled {
             banner("Monitoring is off",
-                   "Nothing is being sampled, so this chart will not move. Resume monitoring from the menu-bar icon.",
-                   systemImage: "pause.circle")
+                   "Nothing is being sampled, so these charts will not move until monitoring is resumed.",
+                   systemImage: "pause.circle",
+                   actionTitle: "Resume Monitoring",
+                   onAction: {
+                       appSettings.monitoringEnabled = true
+                       coordinator.setMonitoring(enabled: true)
+                   })
         } else if let reason = monitor.pauseReason {
-            // Verbatim from the monitor's own pause bookkeeping, which is
-            // reference-counted by reason — so this names every hold, not
-            // just the most recent one.
-            banner("Paused — \(reason)",
-                   "Samples resume automatically. The stretch this covers is left blank rather than drawn through.",
-                   systemImage: "pause.circle")
+            if reason.lowercased() == "user" {
+                banner("Monitoring paused",
+                       "Nothing is being sampled until monitoring is resumed.",
+                       systemImage: "pause.circle",
+                       actionTitle: "Resume Monitoring",
+                       onAction: {
+                           monitor.resume(reason: "user")
+                           appSettings.monitoringEnabled = true
+                           coordinator.setMonitoring(enabled: true)
+                       })
+            } else {
+                banner("Paused — \(reason)",
+                       "Samples resume automatically. The stretch this covers is left blank rather than drawn through.",
+                       systemImage: "pause.circle")
+            }
         } else if let error = monitor.lastError {
             banner("Monitoring stopped", error, systemImage: "exclamationmark.triangle")
         } else if let until = monitor.burstUntil {
@@ -248,15 +262,22 @@ struct LiveView: View {
     }
 
     private func banner(_ title: String, _ detail: String,
-                        systemImage: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+                        systemImage: String,
+                        actionTitle: String? = nil,
+                        onAction: (() -> Void)? = nil) -> some View {
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: systemImage).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.callout)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
+            if let actionTitle, let onAction {
+                Button(actionTitle, action: onAction)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
         }
         .padding(12)
         .cardStyle()
@@ -283,10 +304,10 @@ struct LiveView: View {
             )
 
             gaugeTile(
-                icon: stability.icon,
-                iconColor: stability.tint,
+                icon: isMonitoringPaused ? "pause.circle" : stability.icon,
+                iconColor: isMonitoringPaused ? .secondary : stability.tint,
                 label: "Stability",
-                value: stability.label,
+                value: isMonitoringPaused ? (isMonitoringOff ? "Off" : "Paused") : stability.label,
                 detail: jitterDetail
             )
 
@@ -339,8 +360,19 @@ struct LiveView: View {
     /// current. See `LinkState`.
     private var linkDown: Bool { coordinator.linkIsDown }
 
+    private var isMonitoringOff: Bool { !appSettings.monitoringEnabled }
+
+    private var isMonitoringPaused: Bool {
+        isMonitoringOff || monitor.isPaused(besides: HopwatchCoordinator.scanPauseReason)
+    }
+
+    private var pausedTileDetail: String {
+        isMonitoringOff ? "Monitoring is off" : "Monitoring paused"
+    }
+
     private var activeSample: MonitorSample? {
-        coordinator.liveSample ?? coordinator.monitor.latest
+        guard !isMonitoringPaused else { return nil }
+        return coordinator.liveSample ?? (monitor.isRunning ? coordinator.monitor.latest : nil)
     }
 
     private var routerIsFiltered: Bool {
@@ -357,7 +389,7 @@ struct LiveView: View {
     }
 
     private var latestGateway: String {
-        if linkDown { return "—" }
+        if isMonitoringPaused || linkDown { return "—" }
         if routerIsFiltered { return "Blocked" }
         guard let ms = routerMs else { return "—" }
         return String(format: "%.0f ms", ms)
@@ -375,7 +407,7 @@ struct LiveView: View {
     }
 
     private var routerTint: Color {
-        if linkDown || routerIsFiltered { return .secondary }
+        if isMonitoringPaused || linkDown || routerIsFiltered { return .secondary }
         guard routerMs != nil else {
             return samples.isEmpty ? .secondary : Theme.ColorToken.red
         }
@@ -383,6 +415,7 @@ struct LiveView: View {
     }
 
     private var routerDetail: String {
+        if isMonitoringPaused { return pausedTileDetail }
         if linkDown { return NoLinkCopy.nodeDetail }
         if routerIsFiltered { return "ICMP blocked by router" }
         guard routerMs != nil else {
@@ -411,7 +444,7 @@ struct LiveView: View {
     }
 
     private var latestInternet: String {
-        if linkDown { return "—" }
+        if isMonitoringPaused || linkDown { return "—" }
         guard let ms = internetMsValue else {
             if samples.isEmpty { return "—" }
             if (activeSample?.internet.lossPct ?? 0) >= 100 {
@@ -423,7 +456,7 @@ struct LiveView: View {
     }
 
     private var internetTint: Color {
-        if linkDown { return .secondary }
+        if isMonitoringPaused || linkDown { return .secondary }
         guard internetMsValue != nil else {
             return samples.isEmpty ? .secondary : Theme.ColorToken.red
         }
@@ -436,6 +469,7 @@ struct LiveView: View {
     }
 
     private var internetDetail: String {
+        if isMonitoringPaused { return pausedTileDetail }
         if linkDown { return NoLinkCopy.nodeDetail }
         guard internetMsValue != nil else {
             if samples.isEmpty { return "Measuring…" }
@@ -448,7 +482,7 @@ struct LiveView: View {
     }
 
     private var currentJitter: Double? {
-        coordinator.currentJitter
+        isMonitoringPaused ? nil : coordinator.currentJitter
     }
 
     private var stability: ConnectionStability {
@@ -456,6 +490,7 @@ struct LiveView: View {
     }
 
     private var jitterDetail: String {
+        if isMonitoringPaused { return pausedTileDetail }
         if let j = currentJitter {
             return String(format: "±%.1f ms jitter", j)
         }
@@ -463,17 +498,17 @@ struct LiveView: View {
     }
 
     private var currentLossPct: Double? {
-        coordinator.effectiveLoss
+        isMonitoringPaused ? nil : coordinator.effectiveLoss
     }
 
     private var latestLoss: String {
-        if linkDown { return "—" }
+        if isMonitoringPaused || linkDown { return "—" }
         guard let l = currentLossPct else { return "—" }
         return LossFormatter.formatPct(l)
     }
 
     private var lossTint: Color {
-        if linkDown { return .secondary }
+        if isMonitoringPaused || linkDown { return .secondary }
         guard let l = currentLossPct else { return .secondary }
         if l >= SuitabilityEngine.Cutoff.lossCritPct { return Theme.ColorToken.red }
         if l >= SuitabilityEngine.Cutoff.lossWarnPct { return Theme.ColorToken.amber }
@@ -481,6 +516,7 @@ struct LiveView: View {
     }
 
     private var lossDetail: String {
+        if isMonitoringPaused { return pausedTileDetail }
         if linkDown { return NoLinkCopy.nodeDetail }
         guard let l = currentLossPct else { return "Measuring…" }
         if l == 0 { return "0 drops" }
@@ -596,10 +632,32 @@ struct LiveView: View {
     }
 
     private func empty(title: String, subtitle: String, systemImage: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: systemImage)
+        let resolvedTitle: String
+        let resolvedSubtitle: String
+        let resolvedIcon: String
+
+        if isMonitoringOff {
+            resolvedTitle = "Monitoring is off"
+            resolvedSubtitle = "Resume monitoring to record live ping and packet-loss samples."
+            resolvedIcon = "pause.circle"
+        } else if isMonitoringPaused {
+            resolvedTitle = "Monitoring is paused"
+            resolvedSubtitle = "Samples resume automatically once monitoring is unpaused."
+            resolvedIcon = "pause.circle"
+        } else if linkDown {
+            resolvedTitle = "No network connection"
+            resolvedSubtitle = "Live samples will appear once your Mac reconnects to Wi-Fi or Ethernet."
+            resolvedIcon = "wifi.slash"
+        } else {
+            resolvedTitle = title
+            resolvedSubtitle = subtitle
+            resolvedIcon = systemImage
+        }
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Label(resolvedTitle, systemImage: resolvedIcon)
                 .font(.callout)
-            Text(appSettings.monitoringEnabled ? subtitle : "Monitoring is off, so nothing is being sampled.")
+            Text(resolvedSubtitle)
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

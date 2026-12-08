@@ -24,28 +24,51 @@ struct TrendsView: View {
     @State private var networkID: String?
     @State private var selectedMetricDate: Date?
     @State private var selectedIncidentDate: Date?
+    /// Inline run detail drill-down so opening a speed benchmark or flagged issue
+    /// keeps the user in Trends and preserves network/metric/window filters on Back.
+    @State private var selectedRunRoute: RunRoute?
 
     private var store: HistoryStore { coordinator.history }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Historical Trends")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(Theme.ColorToken.ink)
-                    purposeSubtitle
+        Group {
+            if let route = selectedRunRoute {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button {
+                            selectedRunRoute = nil
+                        } label: {
+                            Label("Back to Trends", systemImage: "chevron.left")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Spacer()
+                    }
+                    .padding(10)
+                    Divider()
+                    RunDetailView(route: route)
                 }
-                controls
-                verdictCard
-                baselineDigest
-                Divider()
-                metricChart
-                speedBenchmarkSection
-                incidentChart
-                coverageNote
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Historical Trends")
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(Theme.ColorToken.ink)
+                            purposeSubtitle
+                        }
+                        controls
+                        verdictCard
+                        baselineDigest
+                        Divider()
+                        metricChart
+                        speedBenchmarkSection
+                        incidentChart
+                        coverageNote
+                    }
+                    .padding(16)
+                }
             }
-            .padding(16)
         }
         .onAppear {
             if networkID == nil, let current = defaultNetworkID { networkID = current }
@@ -124,7 +147,7 @@ struct TrendsView: View {
     private var selectedNetworkMemory: NetworkMemory? {
         guard let id = networkID else { return nil }
         guard let net = store.mergedNetworks.first(where: { $0.id == id }) else { return nil }
-        let runs = store.runs(networkID: net.id, window: window)
+        let runs = store.runs(networkID: net.id, window: .all)
         return NetworkHistoryStore.memory(for: net, displayName: store.displayName(for: net.id), runs: runs)
     }
 
@@ -282,6 +305,7 @@ struct TrendsView: View {
                             Label("Run Check", systemImage: "arrow.clockwise")
                         }
                         .controlSize(.small)
+                        .disabled(coordinator.linkIsDown)
                     }
                 }
                 .padding(12)
@@ -298,7 +322,7 @@ struct TrendsView: View {
                         Text(summary)
                             .font(.callout.weight(.medium))
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("Judged by hopwatch, not the app")
+                        Text("Based on your recorded history for this network")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
@@ -341,7 +365,17 @@ struct TrendsView: View {
     /// an unlucky ISP name was a layout input. Network keeps the most
     /// room of the three because its values are the longest and the least
     /// guessable when truncated; Window needs least, its four values are
-    private func friendlyMetricLabel(_ m: HistoryDocument.MetricDescriptor) -> String {
+    private func windowMetricSampleCounts() -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for run in store.runs(networkID: networkID, window: window) {
+            for key in run.metrics.keys {
+                counts[key, default: 0] += 1
+            }
+        }
+        return counts
+    }
+
+    private func friendlyMetricLabel(_ m: HistoryDocument.MetricDescriptor, windowCounts: [String: Int]) -> String {
         let name: String
         switch m.key {
         case "gateway_rtt_ms":
@@ -369,30 +403,37 @@ struct TrendsView: View {
         default:
             name = m.label
         }
-        let samples: Int
-        if let networkID, let net = store.mergedNetworks.first(where: { $0.id == networkID }) {
-            samples = net.metricSamples[m.key]
-                ?? (m.key == "inet_rtt_ms" ? net.metricSamples["internet_rtt_ms"] : nil)
-                ?? (m.key == "internet_rtt_ms" ? net.metricSamples["inet_rtt_ms"] : nil)
-                ?? (m.key == "speed_down_mbps" ? net.metricSamples["speedtest_down_mbps"] : nil)
-                ?? (m.key == "speed_up_mbps" ? net.metricSamples["speedtest_up_mbps"] : nil)
-                ?? (m.key == "wifi_rssi_dbm" ? net.metricSamples["wifi_rssi"] : nil)
-                ?? (m.key == "wifi_rssi" ? net.metricSamples["wifi_rssi_dbm"] : nil)
-                ?? (m.key == "wifi_snr_db" ? net.metricSamples["wifi_snr"] : nil)
-                ?? (m.key == "wifi_snr" ? net.metricSamples["wifi_snr_db"] : nil)
-                ?? (m.key == "bufferbloat_gw_ms" ? net.metricSamples["bufferbloat_gw_delta_ms"] : nil)
-                ?? (m.key == "bufferbloat_gw_delta_ms" ? net.metricSamples["bufferbloat_gw_ms"] : nil)
-                ?? (m.key == "bufferbloat_inet_ms" ? net.metricSamples["bufferbloat_inet_delta_ms"] : nil)
-                ?? (m.key == "bufferbloat_inet_delta_ms" ? net.metricSamples["bufferbloat_inet_ms"] : nil)
-                ?? 0
-        } else {
-            samples = m.samples
-        }
+        let samples = Self.sampleCount(for: m.key, in: windowCounts)
         return "\(name) (\(samples))"
     }
 
+    private static func sampleCount(for key: String, in counts: [String: Int]) -> Int {
+        if let direct = counts[key] { return direct }
+        let aliases: [String]
+        switch key {
+        case "inet_rtt_ms":              aliases = ["internet_rtt_ms"]
+        case "internet_rtt_ms":          aliases = ["inet_rtt_ms"]
+        case "speed_down_mbps":          aliases = ["speedtest_down_mbps", "speedtest.down_mbps"]
+        case "speed_up_mbps":            aliases = ["speedtest_up_mbps", "speedtest.up_mbps"]
+        case "wifi_rssi_dbm":            aliases = ["wifi_rssi"]
+        case "wifi_rssi":                aliases = ["wifi_rssi_dbm"]
+        case "wifi_snr_db":              aliases = ["wifi_snr"]
+        case "wifi_snr":                 aliases = ["wifi_snr_db"]
+        case "bufferbloat_gw_ms":        aliases = ["bufferbloat_gw_delta_ms"]
+        case "bufferbloat_gw_delta_ms":  aliases = ["bufferbloat_gw_ms"]
+        case "bufferbloat_inet_ms":      aliases = ["bufferbloat_inet_delta_ms"]
+        case "bufferbloat_inet_delta_ms": aliases = ["bufferbloat_inet_ms"]
+        default:                         aliases = []
+        }
+        for alias in aliases {
+            if let value = counts[alias] { return value }
+        }
+        return 0
+    }
+
     private var controls: some View {
-        HStack(spacing: 12) {
+        let windowCounts = windowMetricSampleCounts()
+        return HStack(spacing: 12) {
             Picker("Network", selection: $networkID) {
                 Text("All networks").tag(String?.none)
                 ForEach(store.mergedNetworks) { net in
@@ -403,7 +444,7 @@ struct TrendsView: View {
 
             Picker("Metric", selection: $metricKey) {
                 ForEach(store.document.metrics) { m in
-                    Text(verbatim: friendlyMetricLabel(m)).tag(m.key)
+                    Text(verbatim: friendlyMetricLabel(m, windowCounts: windowCounts)).tag(m.key)
                 }
             }
             .frame(maxWidth: 260)
@@ -415,21 +456,6 @@ struct TrendsView: View {
             .frame(width: 220)
 
             Spacer()
-
-            if coordinator.isSpeedTestOnly {
-                HStack(spacing: 5) {
-                    ProgressView().controlSize(.small)
-                    Text("Testing speed…").font(.caption2).foregroundStyle(.secondary)
-                }
-            } else {
-                Button {
-                    coordinator.runSpeedTest(reason: "trends manual test")
-                } label: {
-                    Label("Test Speed", systemImage: "gauge.with.needle")
-                }
-                .controlSize(.small)
-                .help("Run a focused speed test to record a fresh benchmark")
-            }
 
             if store.isLoading {
                 ProgressView().controlSize(.small)
@@ -648,16 +674,19 @@ struct TrendsView: View {
                 }
                 .padding(.leading, 6)
                 Spacer()
-                if coordinator.isSpeedTestOnly {
+                if coordinator.isSpeedTesting {
                     HStack(spacing: 4) {
                         ProgressView().controlSize(.small)
-                        Text("Testing throughput…").font(.caption2).foregroundStyle(.secondary)
+                        Text("Testing speed…").font(.caption2).foregroundStyle(.secondary)
                     }
-                } else {
-                    Button("Run Speed Test") {
+                } else if !speedRuns.isEmpty {
+                    Button {
                         coordinator.runSpeedTest(reason: "trends speed test")
+                    } label: {
+                        Label("Run Speed Test", systemImage: "gauge.with.needle")
                     }
                     .controlSize(.small)
+                    .disabled(coordinator.linkIsDown || coordinator.isScanning)
                 }
             }
 
@@ -668,12 +697,15 @@ struct TrendsView: View {
                     Text("Benchmarking your download and upload speeds records persistent data points in your trends history.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Button("Run Speed Test") {
-                        coordinator.runSpeedTest(reason: "trends speed test")
+                    if !coordinator.isSpeedTesting {
+                        Button("Run Speed Test") {
+                            coordinator.runSpeedTest(reason: "trends speed test")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(coordinator.linkIsDown || coordinator.isScanning)
+                        .padding(.top, 4)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .padding(.top, 4)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
@@ -708,8 +740,9 @@ struct TrendsView: View {
 
                         Button {
                             if let runID = run.runID {
-                                coordinator.requestedDestination = .run(
-                                    RunRoute(runID: runID, networkID: run.networkID.isEmpty ? (networkID ?? "") : run.networkID)
+                                selectedRunRoute = RunRoute(
+                                    runID: runID,
+                                    networkID: run.networkID.isEmpty ? (networkID ?? "") : run.networkID
                                 )
                             }
                         } label: {
@@ -760,7 +793,7 @@ struct TrendsView: View {
                                     }
                                     .frame(height: up != nil ? 9 : 4)
 
-                                    Text(run.date.formatted(date: .abbreviated, time: .shortened) + (run.runMode.flatMap { " · \($0)" } ?? ""))
+                                    Text(run.date.formatted(date: .abbreviated, time: .shortened) + (run.modeBadge.map { " · \($0)" } ?? ""))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -1019,8 +1052,9 @@ struct TrendsView: View {
                         ForEach(problemRuns.prefix(4)) { run in
                             Button {
                                 if let runID = run.runID {
-                                    coordinator.requestedDestination = .run(
-                                        RunRoute(runID: runID, networkID: run.networkID.isEmpty ? (networkID ?? "") : run.networkID)
+                                    selectedRunRoute = RunRoute(
+                                        runID: runID,
+                                        networkID: run.networkID.isEmpty ? (networkID ?? "") : run.networkID
                                     )
                                 }
                             } label: {

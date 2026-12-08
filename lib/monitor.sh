@@ -210,6 +210,9 @@ MON_DNS_OK=""
 MON_DNS_ALT_OK=""
 MON_DNS_RESOLVER=""
 MON_DNS_MS=""
+# Whether macOS's own lookup service (mDNSResponder) failed to resolve a name
+# that MON_DNS_RESOLVER just answered via direct dig (rule D7). "" = not checked.
+MON_DNS_SYS_FAIL=""
 # Whether this Mac could send a DNS question at all (rule SOCK-1). "" = the
 # probe has not run, 0 = it ran and a UDP socket was available, 1 = the
 # kernel refused one. The evidence alongside is captured only on a fault,
@@ -738,6 +741,7 @@ _mon_probe_gateway() {
 
 _mon_probe_dns() {
   MON_DNS_OK=""; MON_DNS_ALT_OK=""; MON_DNS_RESOLVER=""; MON_DNS_MS=""
+  MON_DNS_SYS_FAIL=""
   MON_DNS_LOCAL_FAIL=""; MON_DNS_LOCAL_BIND=""; MON_DNS_UDP_SOCKETS=""
   MON_DNS_UDP_HOLDERS=""; MON_DNS_UDP_TOP_SHARE_PCT=""; MON_DNS_TCP_DNS_OK=""
   [ "$MON_LINK_UP" -eq 1 ] || return 0
@@ -754,6 +758,25 @@ _mon_probe_dns() {
   dns_probe "$MON_DNS_RESOLVER" cloudflare.com || true
   MON_DNS_MS="$(awk -v a="$t0" -v b="$EPOCHREALTIME" 'BEGIN{printf "%.0f", (b-a)*1000}')"
   if [ -n "$DNS_PROBE_ANSWER" ]; then MON_DNS_OK=1; else MON_DNS_OK=0; fi
+  # When dig answered via the configured resolver, verify macOS's own lookup
+  # service (mDNSResponder) resolves the same name (D7). A retry rules out a
+  # momentary race right after a network transition.
+  if [ "$MON_DNS_OK" = "1" ] && declare -f dns_sys_lookup >/dev/null 2>&1; then
+    local _sys_rc=0
+    dns_sys_lookup cloudflare.com || _sys_rc=$?
+    if [ "$_sys_rc" -eq 0 ]; then
+      MON_DNS_SYS_FAIL=0
+    elif [ "$_sys_rc" -eq 1 ]; then
+      sleep 0.2
+      _sys_rc=0
+      dns_sys_lookup cloudflare.com || _sys_rc=$?
+      if [ "$_sys_rc" -eq 1 ]; then
+        MON_DNS_SYS_FAIL=1
+      elif [ "$_sys_rc" -eq 0 ]; then
+        MON_DNS_SYS_FAIL=0
+      fi
+    fi
+  fi
   # One lookup that went unanswered is one sample. Ask a second, unrelated
   # resolver before settling on what it means: both silent at once is the
   # path out of this Mac (CONN-1), one silent is that resolver (D1). Paid only
@@ -1135,6 +1158,7 @@ _mon_clear_measurements() {
   MON_INET_LOSS=""; MON_INET_LAST_LOSS=""; MON_INET_LOSS_ALT=""; MON_INET_LAST_LOSS_ALT=""; MON_INET_RTT=""; MON_INET_JITTER=""
   MON_WEB_OK=""
   MON_DNS_OK=""; MON_DNS_ALT_OK=""; MON_DNS_RESOLVER=""; MON_DNS_MS=""
+  MON_DNS_SYS_FAIL=""
   MON_DNS_LOCAL_FAIL=""; MON_DNS_LOCAL_BIND=""; MON_DNS_UDP_SOCKETS=""
   MON_DNS_UDP_HOLDERS=""; MON_DNS_UDP_TOP_SHARE_PCT=""; MON_DNS_TCP_DNS_OK=""
   MON_TCP_OK=""; MON_TCP_LINES=""
@@ -1469,6 +1493,13 @@ _mon_rules() {
     _mon_add_rule warn D1
   fi
 
+  # D7 — dig answered via the configured resolver, but macOS's own lookup
+  # service (mDNSResponder) failed to resolve the same name.
+  if [ "${MON_DNS_LOCAL_FAIL:-}" != "1" ] && [ "${MON_CAPTIVE:-}" != "1" ] \
+     && [ "${MON_DNS_SYS_FAIL:-}" = "1" ]; then
+    _mon_add_rule warn D7
+  fi
+
   if [ "${MON_CAPTIVE:-}" = "1" ]; then
     if [ "$_mon_public_ok" = "0" ]; then
       _mon_add_rule critical CP-1
@@ -1580,6 +1611,11 @@ _mon_rules() {
      || [ "$_mon_conn_fault" -eq 1 ]; then
     MON_CLEARABLE_RULES+="D1 "
   fi
+  if [ "${MON_DNS_SYS_FAIL:-}" = "0" ] \
+     || [ "${MON_DNS_LOCAL_FAIL:-}" = "1" ] \
+     || [ "${MON_CAPTIVE:-}" = "1" ]; then
+    MON_CLEARABLE_RULES+="D7 "
+  fi
   # CONN-1's presence is decided entirely from state held across cycles plus
   # this cycle's ping, so its absence means recovery whenever both were
   # measured. A stale DNS result cannot mislead: the held state only moves on
@@ -1612,7 +1648,7 @@ _mon_rules() {
     case " $MON_CLEARABLE_RULES " in *" $prior "*) continue ;; esac
     case "$prior" in
       N1|G1|G2|P1|P2|L1|SOCK-1) _mon_add_rule critical "$prior" ;;
-      G3|D1|CP-1|L2|BR-1|CONN-1|HOG-1|W4)
+      G3|D1|D7|CP-1|L2|BR-1|CONN-1|HOG-1|W4)
         if [ "$prior" = "CP-1" ] && [ "$_mon_public_ok" = "0" ]; then
           _mon_add_rule critical "$prior"
         else
@@ -2467,7 +2503,9 @@ monitor_run() {
         if ! printf '%s' "$MON_REFRESHED" | grep -qw medium; then
           MON_REFRESHED+="medium "
           _mon_probe_tcp
-          MON_MEDIUM_FRESH=1
+          # Deliberately leave MON_MEDIUM_FRESH=0 here: only TCP was probed,
+          # not DNS. Setting MON_MEDIUM_FRESH=1 would let _mon_conn_observe
+          # recount a stale MON_DNS_OK failure and trigger a spurious recheck.
         fi
         if ! printf '%s' "$MON_REFRESHED" | grep -qw slow; then
           MON_REFRESHED+="slow "

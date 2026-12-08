@@ -452,9 +452,11 @@ def metric_value(rec: dict, path: str) -> float | None:
 
     A bool is not a measurement even though Python says it is an int:
     `true` reaching a chart as 1 ms is a reading that never happened.
+    Non-finite floats (NaN/Infinity) are also dropped so invalid JSON is
+    never serialized downstream.
     """
     v = get_nested(rec, path)
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         return None
     return v
 
@@ -701,15 +703,13 @@ def judge_metric(value: float | None, samples: list[float], unit: str,
         elif verdict == "worse" and value == worst:
             verdict = "worst"
 
-    # What is reported is the measurement, whatever was judged. The judged
-    # and raw populations hold the same runs, so n and the raw ranking
-    # describe the same set the verdict did.
+    # What is reported is the measurement, whatever was judged. Keep the
+    # percentile aligned with the judged population (e.g. abs(drift) for
+    # ntp_drift_s) so verdict="worst" never pairs with percentile=5.
     shown_value, shown = value, ordered
     if raw_samples is not None:
         shown_value = raw_value
         shown = sorted(raw_samples)
-        if percentile is not None and shown_value is not None:
-            percentile = round(percentile_rank(shown, shown_value))
     shown_median = statistics.median(shown) if shown else None
 
     # p10/p90 are named for the default tail and follow it: they are the
@@ -991,7 +991,8 @@ def main() -> None:
         if is_check(rec):
             g["check_count"] += 1
         g["synthesized"] = g["synthesized"] or synth
-        ts = rec.get("timestamp")
+        ts_raw = rec.get("timestamp")
+        ts = str(ts_raw) if ts_raw is not None and str(ts_raw) else None
         if ts:
             g["first_seen"] = ts if g["first_seen"] is None else min(g["first_seen"], ts)
             g["last_seen"] = ts if g["last_seen"] is None else max(g["last_seen"], ts)
@@ -1104,7 +1105,8 @@ def main() -> None:
         if g is None:
             continue
         g["run_count"] += 1
-        ts = run.get("ts")
+        ts_raw = run.get("ts")
+        ts = str(ts_raw) if ts_raw is not None and str(ts_raw) else None
         if ts:
             g["first_seen"] = ts if g["first_seen"] is None else min(g["first_seen"], ts)
             g["last_seen"] = ts if g["last_seen"] is None else max(g["last_seen"], ts)
@@ -1113,7 +1115,8 @@ def main() -> None:
         # folding it into the network's severity history would let a
         # --speed-only reading vote on whether the network was healthy that
         # day — a question it never asked.
-        if is_check(run):
+        run_is_check = is_check(run)
+        if run_is_check:
             checks += 1
             g["check_count"] += 1
             g["severity_counts"][run["severity"]] = g["severity_counts"].get(run["severity"], 0) + 1

@@ -161,7 +161,11 @@ final class MonitorStream {
 
     // MARK: - Lifecycle
 
+    private var restartTask: Task<Void, Never>?
+
     func start() {
+        restartTask?.cancel()
+        restartTask = nil
         guard !isRunning, startTask == nil else { return }
         if let override = binaryOverrideForTesting {
             spawn(binary: override)
@@ -358,6 +362,8 @@ final class MonitorStream {
     }
 
     func stop() {
+        restartTask?.cancel()
+        restartTask = nil
         startTask?.cancel()
         startTask = nil
         readTask?.cancel()
@@ -600,10 +606,21 @@ final class MonitorStream {
         } catch {
             log.error("monitor read failed: \(error.localizedDescription, privacy: .public)")
         }
-        // Falling out of the loop means EOF: the child exited.
-        if !Task.isCancelled {
+        // Falling out of the loop means EOF: the child exited (or closed stdout
+        // during teardown). Wait for the Process to finish transitioning off
+        // `isRunning` before reading `terminationStatus` / `terminationReason`,
+        // which otherwise throws an uncatchable NSInvalidArgumentException.
+        if !Task.isCancelled && process === proc {
             isRunning = false
-            log.info("monitor exited status=\(proc.terminationStatus) reason=\(proc.terminationReason == .uncaughtSignal ? "signal" : "exit", privacy: .public)")
+            if proc.isRunning {
+                await Task.detached(priority: .utility) {
+                    proc.waitUntilExit()
+                }.value
+            }
+            guard !Task.isCancelled && process === proc else { return }
+            let statusDesc = proc.isRunning ? "running" : "\(proc.terminationStatus)"
+            let reasonDesc = proc.isRunning ? "unknown" : (proc.terminationReason == .uncaughtSignal ? "signal" : "exit")
+            log.info("monitor exited status=\(statusDesc, privacy: .public) reason=\(reasonDesc, privacy: .public)")
             scheduleRestart()
         }
     }
@@ -666,12 +683,14 @@ final class MonitorStream {
     /// app switched off.
     private func scheduleRestart() {
         guard Defaults.monitoringEnabled else { return }
+        restartTask?.cancel()
         restartAttempts += 1
         let delay = min(pow(2.0, Double(min(restartAttempts, 6))), 60.0)
         log.info("restarting monitor in \(delay, format: .fixed(precision: 0))s (attempt \(self.restartAttempts))")
-        Task { [weak self] in
+        restartTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            guard let self, Defaults.monitoringEnabled else { return }
+            guard !Task.isCancelled, let self, Defaults.monitoringEnabled else { return }
+            self.restartTask = nil
             self.start()
         }
     }

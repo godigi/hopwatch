@@ -94,10 +94,10 @@ struct ScanProgressView: View {
             Text("\(progress.resolvedCount) of \(progress.plannedCount)")
                 .monospacedDigit()
             if let running = progress.runningPhase {
-                Text("· \(running.label.lowercased())")
+                Text("· \(ScanProgressSummary.friendlyPhaseTitle(running.name).lowercased())")
             }
             if let mode = progress.mode {
-                Text("· \(mode)")
+                Text("· \(ScanProgressSummary.friendlyModeLabel(mode))")
                     .foregroundStyle(.tertiary)
             }
         }
@@ -109,7 +109,7 @@ struct ScanProgressView: View {
     private func row(_ phase: ScanProgress.Phase) -> some View {
         HStack(spacing: 6) {
             icon(phase).frame(width: 14)
-            Text(phase.label)
+            Text(ScanProgressSummary.friendlyPhaseTitle(phase.name))
                 .foregroundStyle(phase.state == .pending ? .tertiary : .primary)
                 .lineLimit(1)
             Spacer(minLength: 4)
@@ -153,10 +153,10 @@ struct ScanProgressView: View {
         case .done:
             let rc = phase.rc ?? 0
             let duration = phase.ms.map(Self.formatted(ms:))
-            if rc != 0 { return duration.map { "exit \(rc) · \($0)" } ?? "exit \(rc)" }
+            if rc != 0 { return duration.map { "incomplete · \($0)" } ?? "incomplete" }
             return duration
         case .skipped:
-            return phase.why ?? "skipped"
+            return ScanProgressSummary.friendlySkipReason(phase.why)
         case .didNotRun:
             return "didn't run"
         }

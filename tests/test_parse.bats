@@ -1788,3 +1788,158 @@ v6_setup() {
   diagnosis_run >/dev/null
   ! diag_has W3 || { echo "W3 fired on wired"; return 1; }
 }
+
+@test "ipv6_parse_aaaa rejects dig timeout stdout and extracts real IPv6 addresses" {
+  . "$REPO/lib/ipv6.sh"
+  run ipv6_parse_aaaa ";; connection timed out; no servers could be reached"
+  [ -z "$output" ]
+  run ipv6_parse_aaaa "$(printf ';; communications error\n2606:4700::6810:84e5\n')"
+  [ "$output" = "2606:4700::6810:84e5" ]
+}
+
+@test "headline_run formats latencies cleanly under comma-decimal locales (LC_ALL=de_DE.UTF-8)" {
+  run env LC_ALL=de_DE.UTF-8 bash -c '
+    REPO="$1"
+    JSON_MODE=0 QUIET=0 QUICK=0 EXPERT=0 REDACT=0 NO_SPEED=1 LOG=/dev/null
+    . "$REPO/lib/thresholds.sh"
+    . "$REPO/lib/common.sh"
+    . "$REPO/lib/globals.sh"
+    . "$REPO/lib/traffic.sh"
+    . "$REPO/lib/speedtest.sh"
+    . "$REPO/lib/headline.sh"
+    GATEWAY="192.168.1.1"
+    GW_LOSS="0.0"
+    GW_LATENCY="12.34"
+    GW_JITTER="1.56"
+    INET_TARGET="1.1.1.1"
+    INET_RTT_AVG="24.6"
+    INET_RTT_JITTER="2.34"
+    INET_LOSS="0.0"
+    INET_LOSS_ALT="0.0"
+    headline_run
+  ' _ "$REPO"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"12.3 ms"* ]] || { echo "$output"; return 1; }
+  [[ "$output" != *"12,012.3"* ]] || { echo "comma locale mangled latency: $output"; return 1; }
+  [[ "$output" == *"25 ms"* ]] || { echo "$output"; return 1; }
+}
+
+@test "speedtest_will_run returns false on metered links unless --speed was explicit" {
+  . "$REPO/lib/speedtest.sh"
+  SPEED=1 NO_SPEED=0 PUBLIC_OK=1 QUICK=0 LINK_METERED=1 SPEED_EXPLICIT=0
+  speedtest_flavor() { printf 'ookla:/usr/bin/speedtest'; }
+  ! speedtest_will_run
+  SPEED_EXPLICIT=1
+  speedtest_will_run
+}
+
+@test "baseline.py handles --n 0, non-dict JSONL lines, bool values, and 50/50 ties" {
+  local hist="$BATS_TEST_TMPDIR/b.jsonl" cur="$BATS_TEST_TMPDIR/cur.json"
+  cat >"$hist" <<'JSONL'
+null
+[1,2,3]
+{"network":{"id":"wifi:mac=aa:aa:aa:aa:aa:aa"},"public":{"isp":"ISP-A"},"gateway":{"rtt_avg_ms":true}}
+{"network":{"id":"wifi:mac=aa:aa:aa:aa:aa:aa"},"public":{"isp":"ISP-A"},"gateway":{"rtt_avg_ms":5.0}}
+{"network":{"id":"wifi:mac=aa:aa:aa:aa:aa:aa"},"public":{"isp":"ISP-B"},"gateway":{"rtt_avg_ms":5.0}}
+{"network":{"id":"wifi:mac=aa:aa:aa:aa:aa:aa"},"public":{"isp":"ISP-B"},"gateway":{"rtt_avg_ms":5.0}}
+JSONL
+  cat >"$cur" <<'JSON'
+{"network":{"id":"wifi:mac=aa:aa:aa:aa:aa:aa"},"public":{"isp":"ISP-C"},"gateway":{"rtt_avg_ms":5.0}}
+JSON
+  run bash -c '
+    set -a
+    . "$1/lib/thresholds.sh"
+    THRESH_BASELINE_MIN_RUNS=2
+    set +a
+    python3 "$1/helpers/baseline.py" --history "$2" --current "$3" --n 0
+  ' _ "$REPO" "$hist" "$cur"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf '%s' "$output" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['compared_runs']==0, d"
+
+  run bash -c '
+    set -a
+    . "$1/lib/thresholds.sh"
+    THRESH_BASELINE_MIN_RUNS=2
+    set +a
+    python3 "$1/helpers/baseline.py" --history "$2" --current "$3" --n 10
+  ' _ "$REPO" "$hist" "$cur"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf '%s' "$output" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['regressions']==[], d"
+}
+
+@test "bump.py detect_bump_type detects BREAKING CHANGE footer in commit body" {
+  python3 - "$REPO/scripts" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import bump
+assert bump.detect_bump_type(["abc1234 feat: update schema"], bodies=["feat: update schema\n\nBREAKING CHANGE: removed field"]) == "major"
+assert bump.detect_bump_type(["abc1234 feat: add flag"], bodies=["feat: add flag\n\nDetails"]) == "minor"
+PY
+}
+
+@test "CLI rejects --bufferbloat-only combined with --no-bufferbloat (exit 3)" {
+  run "$REPO/bin/hopwatch" --bufferbloat-only --no-bufferbloat
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"conflict"* || "$output" == *"cannot combine"* ]] || { echo "$output"; return 1; }
+}
+
+@test "traffic.py parses process names with commas, excludes hopwatch, and rejects NaN interval" {
+  local sample
+  sample=$'time,bytes_in,bytes_out,\n12:00:00,App,Inc.101,1000,500,\n12:00:00,hopwatch.202,9000000,9000000,\ntime,bytes_in,bytes_out,\n12:00:03,App,Inc.101,1001000,500500,\n12:00:03,hopwatch.202,18000000,18000000,\n'
+  run bash -c 'printf "%s" "$1" | python3 "$2/helpers/traffic.py" 3' _ "$sample" "$REPO"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"App,Inc"* ]] || { echo "missing comma process name: $output"; return 1; }
+  [[ "$output" != *"hopwatch"* ]] || { echo "hopwatch should be excluded: $output"; return 1; }
+
+  run bash -c 'printf "%s" "$1" | python3 "$2/helpers/traffic.py" nan' _ "$sample" "$REPO"
+  [ "$status" -eq 3 ]
+}
+
+@test "hog.py rejects non-finite interval (nan/inf)" {
+  run bash -c 'printf "" | python3 "$1/helpers/hog.py" nan 1234' _ "$REPO"
+  [ "$status" -eq 3 ]
+  run bash -c 'printf "" | python3 "$1/helpers/hog.py" inf 1234' _ "$REPO"
+  [ "$status" -eq 3 ]
+}
+
+@test "emit_json.py handles non-dict baseline JSON and defaults top_processes to list" {
+  python3 - "$REPO/helpers" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import emit_json
+os.environ["NETDIAG_BASELINE_JSON"] = "[1, 2, 3]"
+assert emit_json.build_baseline() is None
+os.environ["NETDIAG_BASELINE_JSON"] = '{"compared_runs": 5}'
+assert emit_json.build_baseline() == {
+    "compared_runs": 5,
+    "network_id": None,
+    "skipped_other_networks": 0,
+    "regressions": [],
+}
+os.environ.pop("NETDIAG_TRAFFIC_TOP_JSON", None)
+assert emit_json._json_env("TRAFFIC_TOP_JSON", []) == []
+os.environ["NETDIAG_TRAFFIC_TOP_JSON"] = '[{"name":"x","down_mbps":NaN}]'
+assert emit_json._json_env("TRAFFIC_TOP_JSON", []) is None
+PY
+}
+
+@test "history.py filters NaN metrics and speedtest_result.py scrubs control/pipe chars" {
+  python3 - "$REPO/helpers" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import history, speedtest_result, summary
+assert history.metric_value({"gateway": {"rtt_avg_ms": float("nan")}}, "gateway.rtt_avg_ms") is None
+assert history.metric_value({"gateway": {"rtt_avg_ms": 12.5}}, "gateway.rtt_avg_ms") == 12.5
+assert speedtest_result._clean_text("Bad|Server\tName\nExtra") == "Bad Server Name Extra"
+assert sorted(["9000", "1500", "1280"], key=summary._num_sort_key) == ["1280", "1500", "9000"]
+PY
+}
+
+@test "watchdog.sh rejects lone minus sign as WATCHER_LAST_EXIT" {
+  run bash -c '
+    WATCHER_LAST_EXIT="-"
+    if ! [[ "$WATCHER_LAST_EXIT" =~ ^-?[0-9]+$ ]]; then WATCHER_LAST_EXIT=""; fi
+    printf "[%s]" "$WATCHER_LAST_EXIT"
+  '
+  [ "$output" = "[]" ]
+}

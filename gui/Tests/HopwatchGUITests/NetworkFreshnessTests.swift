@@ -326,4 +326,52 @@ import Testing
         #expect(upgradedChange == false)
         #expect(coordinator.heartbeat.beats.count == 1)
     }
+
+    @Test @MainActor func recentSpeedTestRemainsValidForSuitabilityAfterSubsequentQuickScan() {
+        let coordinator = HopwatchCoordinator()
+        coordinator.monitor.adoptGallerySample(sample(network: "ssid:cafe"))
+
+        var quickSnapshot = RunSnapshot()
+        quickSnapshot.network = .init(id: "ssid:cafe", groupId: "ssid:cafe")
+        quickSnapshot.speedtest = nil
+        let quickRun = RunResult(snapshot: quickSnapshot, rawJSON: "{}", exitCode: 0,
+                                 startedAt: Date().addingTimeInterval(-10), finishedAt: Date())
+
+        coordinator.adoptSessionStateForTesting(
+            latestRun: quickRun,
+            speed: .init(downMbps: 43.0, upMbps: 64.0),
+            speedAt: Date().addingTimeInterval(-300),
+            speedNetwork: "ssid:cafe"
+        )
+
+        #expect(coordinator.currentSuitabilitySpeed?.downMbps == 43.0)
+        #expect(coordinator.currentSuitabilitySpeed?.upMbps == 64.0)
+    }
+
+    @Test @MainActor func arrivalCheckPreservesSettledLiveReadingsAndHeartbeat() {
+        let coordinator = HopwatchCoordinator()
+        let live = sample(network: "ssid:dendro-hotel")
+        coordinator.monitor.adoptGallerySample(live)
+        coordinator.handleSampleForTesting(live)
+        coordinator.heartbeat.reset()
+        coordinator.heartbeat.adoptTestBeat(latencyMs: 21.4, isMiss: false, seq: 1)
+        coordinator.heartbeat.adoptTestBeat(latencyMs: 19.8, isMiss: false, seq: 2)
+
+        // Simulate monitor pausing as the arrival check begins
+        coordinator.monitor.pause(reason: HopwatchCoordinator.scanPauseReason)
+        coordinator.adoptGalleryScanState(
+            isScanning: true,
+            depth: .full,
+            currentStep: "mtu",
+            alertTriggered: false,
+            isArrival: true,
+            networkID: "ssid:dendro-hotel"
+        )
+
+        #expect(coordinator.isArrivalCheck == true)
+        #expect(coordinator.liveSample?.internet.rttAvgMs == 18)
+        #expect(coordinator.liveSample?.gateway.rttAvgMs == 2)
+        #expect(coordinator.heartbeat.beats.count == 2)
+        #expect(coordinator.activeScanProgressSubtitle == "Checking route packet size (MTU)…")
+    }
 }

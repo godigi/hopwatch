@@ -618,6 +618,20 @@ diagnosis_run() {
     add_diag warn D1 "The internet works but some name lookups are failing — your DNS server is flaky.${_d1_fix}"
   fi
 
+  # D7 — macOS's own lookup service (mDNSResponder) failed to resolve a name
+  # that the configured DNS server answered cleanly via direct dig. Because
+  # browsers and apps go through mDNSResponder while dig bypasses it, this
+  # catches both a wedged lookup service and a stale negative cache entry
+  # (e.g. "No Such Record" left over from waking up or switching networks).
+  if [ "$_sock_fault" -eq 0 ] && [ "${CAPTIVE_PORTAL:-0}" -eq 0 ] \
+     && [ "${DNS_SYS_FAIL:-0}" -eq 1 ]; then
+    local _d7_names="${DNS_SYS_FAIL_NAMES:-some websites}"
+    add_diag warn D7 "Your DNS server can resolve ${_d7_names}, but macOS's own lookup service (mDNSResponder) is failing to look it up — usually because of a stale cached failure after waking from sleep or switching networks. Clearing your Mac's DNS cache and restarting the lookup service fixes it."
+    if declare -f repair_offer >/dev/null 2>&1; then
+      repair_offer D7 restart-lookups ""
+    fi
+  fi
+
   # D3 — slow DNS resolver (> 250 ms)
   if [ -n "$SYS_RES_MS" ] && is_numeric "$SYS_RES_MS" && [ "$SYS_RES_MS" -gt "$THRESH_DNS_LATENCY_WARN_MS" ] && [ "${DNS_OK:-0}" -eq 1 ]; then
     add_diag warn D3 "Your DNS server ($SYS_RES) is very slow to respond (${SYS_RES_MS} ms) — every new website or link you click will pause before opening.${_d3_fix}"

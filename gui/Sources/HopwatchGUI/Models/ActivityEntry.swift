@@ -68,6 +68,11 @@ struct ActivityEntry: Identifiable, Equatable {
     var fromValue: String? = nil
     var toValue: String? = nil
     var extraDetail: String? = nil
+    /// Longest single closed episode in the group (distinct from `totalDuration`,
+    /// which sums across all occurrences on that day).
+    var longestDuration: TimeInterval? = nil
+    /// Network identifier recorded on the underlying event(s), when known.
+    var network: String? = nil
 }
 
 extension ActivityEntry {
@@ -264,10 +269,14 @@ extension ActivityEntry {
             if candidate.fromValue != nil { existing.fromValue = candidate.fromValue }
             if candidate.toValue != nil { existing.toValue = candidate.toValue }
             if candidate.extraDetail != nil { existing.extraDetail = candidate.extraDetail }
+            if existing.network == nil { existing.network = candidate.network }
             // nil + nil stays nil, so a day of never-paired events reports
             // no duration rather than a misleading zero.
             if let extra = candidate.totalDuration {
                 existing.totalDuration = (existing.totalDuration ?? 0) + extra
+            }
+            if let candLongest = candidate.longestDuration ?? candidate.totalDuration {
+                existing.longestDuration = max(existing.longestDuration ?? 0, candLongest)
             }
             entries[key] = existing
         }
@@ -301,7 +310,9 @@ extension ActivityEntry {
                 isOngoing: episode.end == nil,
                 durationIsLowerBound: episode.isLowerBound || (episode.end == nil && seen > episode.start),
                 trafficEvidence: episode.trafficEvidence,
-                attributionIncomplete: episode.attributionIncomplete))
+                attributionIncomplete: episode.attributionIncomplete,
+                longestDuration: duration >= 1 ? duration : nil,
+                network: episode.network))
         }
 
         for event in loose {
@@ -314,7 +325,8 @@ extension ActivityEntry {
                 durationIsLowerBound: false,
                 fromValue: event.fromValue,
                 toValue: event.toValue,
-                extraDetail: event.extraDetail))
+                extraDetail: event.extraDetail,
+                network: event.network))
         }
 
         return absorbAlerts(entries).values.map { entry in

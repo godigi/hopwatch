@@ -200,6 +200,15 @@ def _judged_kwargs(key: str) -> dict[str, float | bool]:
     }
 
 
+def _num_sort_key(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return (0, float(v), "")
+    try:
+        return (0, float(str(v)), "")
+    except ValueError:
+        return (1, 0.0, str(v))
+
+
 def report_network(label: str, records: list[dict]) -> None:
     """One network's block. Every figure here is scoped to `records`."""
     first_ts = parse_ts(records[0].get("timestamp"))
@@ -230,9 +239,14 @@ def report_network(label: str, records: list[dict]) -> None:
         counts: dict[str, int] = {}
         newest: dict[str, str] = {}
         for r in incidents:
-            for d in r.get("diagnosis") or []:
+            diags = r.get("diagnosis")
+            if not isinstance(diags, list):
+                continue
+            for d in diags:
+                if not isinstance(d, dict):
+                    continue
                 summary = d.get("summary", "")
-                if not summary:
+                if not isinstance(summary, str) or not summary:
                     continue
                 key = _recurrence_key(d)
                 counts[key] = counts.get(key, 0) + 1
@@ -307,9 +321,9 @@ def report_network(label: str, records: list[dict]) -> None:
     channels = {get_nested(r, "wifi.channel") for r in records if get_nested(r, "wifi.channel")}
     pmtus = {get_nested(r, "mtu.effective") for r in records if get_nested(r, "mtu.effective")}
 
-    print(f"  distinct ISPs seen:        {', '.join(sorted(isps)) or '-'}")
-    print(f"  distinct WiFi channels:    {', '.join(sorted(map(str, channels))) or '-'}")
-    print(f"  distinct path MTUs:        {', '.join(sorted(map(str, pmtus))) or '-'}")
+    print(f"  distinct ISPs seen:        {', '.join(sorted(map(str, isps))) or '-'}")
+    print(f"  distinct WiFi channels:    {', '.join(sorted(map(str, channels), key=_num_sort_key)) or '-'}")
+    print(f"  distinct path MTUs:        {', '.join(map(str, sorted(pmtus, key=_num_sort_key))) or '-'}")
 
     # WiFi disconnects: a maximum, never a sum.
     #
@@ -395,8 +409,12 @@ def main() -> None:
         buckets.setdefault(key, []).append(r)
         # Prefer a real label over a placeholder, and the most recent real
         # one over an older one — an SSID that only became visible later
-        # still names the whole group.
-        if label := clean(get_nested(r, "network.label")):
+        # still names the whole group. Never let macOS's hidden-SSID caption
+        # clobber a previously captured real SSID.
+        label = clean(get_nested(r, "network.label"))
+        if label and label != "WiFi (SSID hidden by macOS)":
+            labels[key] = label
+        elif label and key not in labels:
             labels[key] = label
 
     print(f"netdiag summary — last {args.window}h "

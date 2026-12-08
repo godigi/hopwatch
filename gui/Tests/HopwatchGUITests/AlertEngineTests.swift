@@ -125,8 +125,11 @@ import Testing
     }
 
     @Test func nonUrgentAlertDefinitionsAreExcludedFromMiniMenu() {
+        // Double NAT alert definition is removed so chained routers never alert
+        #expect(AlertDefinition.byID("double-nat") == nil)
+
         // Non-urgent advisories that must not reach the mini menu taskbar dropdown
-        let nonUrgentIDs = ["double-nat", "lease-expiring", "clock-drift", "slower-than-usual"]
+        let nonUrgentIDs = ["lease-expiring", "clock-drift", "slower-than-usual"]
         for id in nonUrgentIDs {
             let def = AlertDefinition.byID(id)
             #expect(def != nil, "AlertDefinition \(id) must exist")
@@ -144,8 +147,15 @@ import Testing
         }
     }
 
-    @Test @MainActor func doubleNATDoesNotReachMiniMenuStageOrDotHealth() {
+    @Test @MainActor func doubleNATDoesNotFireAlertOrNotification() {
+        #expect(AlertDefinition.byID("double-nat") == nil)
+
         let notifMgr = NotificationManager()
+        notifMgr.setAuthorizedForTesting(true)
+        notifMgr.notificationsEnabled = true
+        var posted: [String] = []
+        notifMgr.onPostNotification = { id, _, _, _ in posted.append(id) }
+
         let engine = AlertEngine(notificationManager: notifMgr)
 
         var run = RunSnapshot()
@@ -158,13 +168,32 @@ import Testing
 
         engine.evaluate(run: run)
 
-        // 1. Double NAT is tracked in active alerts (accessible by dashboard findings and reports)
-        #expect(engine.active["double-nat"] != nil)
+        #expect(engine.active.isEmpty)
+        #expect(engine.urgentActiveSorted.isEmpty)
+        #expect(posted.isEmpty)
+    }
+
+    @Test @MainActor func nonUrgentAdvisoryDoesNotReachMiniMenuStageOrDotHealth() {
+        let notifMgr = NotificationManager()
+        let engine = AlertEngine(notificationManager: notifMgr)
+
+        var run = RunSnapshot()
+        run.network.id = "test-net"
+        var diag = RunSnapshot.Diagnosis()
+        diag.rule = "NT-1"
+        diag.summary = "Your Mac's clock is off"
+        diag.severity = "warn"
+        run.diagnosis = [diag]
+
+        engine.evaluate(run: run)
+
+        // 1. Non-urgent advisory is tracked in active alerts (accessible by dashboard findings and reports)
+        #expect(engine.active["clock-drift"] != nil)
 
         // 2. But excluded from urgentActiveSorted (used by the mini menu dropdown and menu bar dot)
-        #expect(!engine.urgentActiveSorted.contains { $0.id == "double-nat" })
+        #expect(!engine.urgentActiveSorted.contains { $0.id == "clock-drift" })
 
-        let activeAlert = engine.active["double-nat"]!
+        let activeAlert = engine.active["clock-drift"]!
         #expect(activeAlert.isUrgent == false)
         #expect(activeAlert.reachesMiniMenu == false)
 

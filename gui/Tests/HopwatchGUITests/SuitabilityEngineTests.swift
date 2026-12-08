@@ -319,7 +319,7 @@ import Testing
         #expect(gamingJitter.metric == "30 ms · 35ms jit")
     }
 
-    @Test func vpnDetectsDoubleNatAndMTUClamping() {
+    @Test func vpnIgnoresDoubleNatAndDetectsMTUClamping() {
         let inputsClean = SuitabilityEngine.Inputs(
             isLinkUp: true,
             isDoubleNat: false,
@@ -337,8 +337,8 @@ import Testing
             vpnActive: false
         )
         let vpnDoubleNat = SuitabilityEngine.evaluateVPN(inputsDoubleNat)
-        #expect(vpnDoubleNat.verdict == .degraded)
-        #expect(vpnDoubleNat.status == "Double NAT")
+        #expect(vpnDoubleNat.verdict == .good)
+        #expect(vpnDoubleNat.status == "Compatible")
 
         let inputsClamped = SuitabilityEngine.Inputs(
             isLinkUp: true,
@@ -806,6 +806,9 @@ import Testing
         let gaming = SuitabilityEngine.evaluateGaming(inputs)
         #expect(gaming.verdict == .good)
         #expect(gaming.status == "Responsive" || gaming.status == "Smooth")
+
+        let vpn = SuitabilityEngine.evaluateVPN(inputs)
+        #expect(vpn.verdict == .good)
     }
 
     @Test func d5DnsFallbackDoesNotDegradeCallsOrStreaming() {
@@ -1016,26 +1019,49 @@ import Testing
         )
         #expect(degradedWhileSettling == nil)
 
-        // 2. While arrival check is running, items return .unknown checking and degraded experience is nil
-        let arrivalInputs = SuitabilityEngine.Inputs(
-            monitorSample: noisySample,
+        // 2. While arrival check is running WITHOUT a live sample yet, items return
+        //    .unknown checking and degraded experience is nil.
+        let unmeasuredArrivalInputs = SuitabilityEngine.Inputs(
+            monitorSample: nil,
             isLinkUp: true,
-            currentJitter: 67.0,
-            effectiveLoss: 0.0,
+            currentJitter: nil,
+            effectiveLoss: nil,
             isArrivalCheck: true
         )
-        let arrivalItems = SuitabilityEngine.evaluateAll(arrivalInputs)
-        #expect(arrivalItems.allSatisfy { $0.verdict == .unknown })
-        #expect(arrivalItems.first { $0.id == "calls" }?.status == "Checking…")
-        #expect(arrivalItems.first { $0.id == "gaming" }?.status == "Checking…")
+        let unmeasuredArrivalItems = SuitabilityEngine.evaluateAll(unmeasuredArrivalInputs)
+        #expect(unmeasuredArrivalItems.allSatisfy { $0.verdict == .unknown })
+        #expect(unmeasuredArrivalItems.first { $0.id == "calls" }?.status == "Checking…")
+        #expect(unmeasuredArrivalItems.first { $0.id == "gaming" }?.status == "Checking…")
 
-        let degradedWhileArrival = SuitabilityEngine.synthesizeDegradedExperience(
-            items: arrivalItems,
-            monitorSample: noisySample,
-            currentJitter: 67.0,
-            effectiveLoss: 0.0
+        let degradedWhileUnmeasuredArrival = SuitabilityEngine.synthesizeDegradedExperience(
+            items: unmeasuredArrivalItems,
+            monitorSample: nil,
+            currentJitter: nil,
+            effectiveLoss: nil
         )
-        #expect(degradedWhileArrival == nil)
+        #expect(degradedWhileUnmeasuredArrival == nil)
+
+        // 2b. Once settling finishes and a real settled live sample exists during
+        //     the arrival check, suitability evaluates from those live readings
+        //     rather than wiping the experience grid back to "Checking…".
+        var settledSample = MonitorSample()
+        settledSample.internet = .init(lossPct: 0.0, rttAvgMs: 18.0, rttJitterMs: 2.0)
+        settledSample.dns = .init(ok: true, resolver: "1.1.1.1", elapsedMs: 12.0)
+        settledSample.tcp = .init(anyOk: true, targets: [])
+        settledSample.status = .init(severity: "ok", measurement: "measured")
+
+        let measuredArrivalInputs = SuitabilityEngine.Inputs(
+            monitorSample: settledSample,
+            isLinkUp: true,
+            currentJitter: 2.0,
+            effectiveLoss: 0.0,
+            isSettling: false,
+            isArrivalCheck: true
+        )
+        let measuredArrivalItems = SuitabilityEngine.evaluateAll(measuredArrivalInputs)
+        #expect(measuredArrivalItems.first { $0.id == "calls" }?.verdict == .good)
+        #expect(measuredArrivalItems.first { $0.id == "gaming" }?.verdict == .good)
+        #expect(measuredArrivalItems.first { $0.id == "browsing" }?.verdict == .good)
 
         // 3. Settling and arrival items match the standard tile order and labels
         #expect(settlingItems.map(\.id) == ["calls", "streaming", "gaming", "vpn", "browsing"])
@@ -1141,6 +1167,14 @@ import Testing
         #expect(SuitabilityEngine.Item.defaultConsequence(id: "gaming", verdict: .unknown, status: "Checking…") == "Assessing game latency")
     }
 
+    @Test func offlineSuitabilityUsesNoInternetConsequenceRatherThanBufferingOrRubberbanding() {
+        let items = SuitabilityEngine.evaluateAll(.init(isLinkUp: false))
+        for item in items {
+            #expect(item.status == "Offline")
+            #expect(item.consequence == "No internet connection")
+        }
+    }
+
     @Test func pausedItemsUsePausedConsequenceInsteadOfAssessing() {
         let inputs = SuitabilityEngine.Inputs(monitorSample: nil, isLinkUp: true, isPaused: true)
         let items = SuitabilityEngine.evaluateAll(inputs)
@@ -1222,6 +1256,65 @@ import Testing
         #expect(degraded?.subtitle.contains("4% internet packet loss") == true)
         #expect(degraded?.subtitle.contains("Wi-Fi jitter") == true)
         #expect(degraded?.subtitle.contains("jitter on Wi-Fi") == false)
+    }
+
+    @Test func informationalRulesDoNotDegradeActivitiesEvenIfCatalogCarriesImpacts() throws {
+        let catalogJSON = #"""
+        {"schema": 6, "rules": [
+          {"id": "VPN-1", "severity": "info", "title": "VPN carrying your traffic"},
+          {"id": "VPN-2", "severity": "info", "title": "A VPN is carrying part of your traffic"},
+          {"id": "WAN-1b", "severity": "info", "title": "CGNAT IP rotation"},
+          {"id": "FW-1", "severity": "info", "title": "Network filtering software is in the path", "impacts": {"calls": "degraded", "gaming": "degraded", "vpn": "degraded"}},
+          {"id": "DH-2", "severity": "info", "title": "DHCP DNS overridden", "impacts": {"vpn": "degraded", "browsing": "degraded"}},
+          {"id": "PX-1", "severity": "info", "title": "Traffic is configured to go through a proxy", "impacts": {"calls": "degraded", "gaming": "degraded", "vpn": "degraded"}},
+          {"id": "W3", "severity": "info", "title": "Associated with distant access point", "impacts": {"calls": "degraded", "streaming": "degraded", "gaming": "degraded", "vpn": "degraded"}},
+          {"id": "W6", "severity": "info", "title": "Connected to slow 2.4 GHz band", "impacts": {"calls": "degraded", "browsing": "degraded", "streaming": "degraded"}}
+        ]}
+        """#.data(using: .utf8)!
+        let catalog = try JSONDecoder().decode(RulesCatalog.self, from: catalogJSON)
+
+        var sample = MonitorSample()
+        sample.link = .init(up: true, type: "wifi")
+        sample.gateway = .init(lossPct: 0.0, rttAvgMs: 4.0, rttJitterMs: 1.0)
+        sample.internet = .init(lossPct: 0.0, rttAvgMs: 38.0, rttJitterMs: 1.0)
+        sample.dns = .init(ok: true, resolver: "100.100.100.100", elapsedMs: 15.0)
+        sample.tcp = .init(anyOk: true)
+        sample.vpn = .init(active: true, type: "managed", name: "Tailscale")
+
+        let speed = RunSnapshot.Speedtest(downMbps: 43.0, upMbps: 64.0)
+
+        let inputs = SuitabilityEngine.Inputs(
+            monitorSample: sample,
+            speedTest: speed,
+            catalog: catalog,
+            firedRules: ["VPN-1", "VPN-2", "FW-1", "DH-2", "PX-1", "W3", "W6", "WAN-1b"],
+            isLinkUp: true,
+            vpnActive: true,
+            vpnName: "Tailscale",
+            currentJitter: 1.0,
+            effectiveLoss: 0.0
+        )
+
+        let items = SuitabilityEngine.evaluateAll(inputs)
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+
+        #expect(byID["calls"]?.verdict == .good)
+        #expect(byID["calls"]?.status == "HD video ready")
+        #expect(byID["gaming"]?.verdict == .good)
+        #expect(byID["gaming"]?.status == "Smooth")
+        #expect(byID["streaming"]?.verdict == .good)
+        #expect(byID["streaming"]?.status == "4K ready")
+        #expect(byID["browsing"]?.verdict == .good)
+        #expect(byID["browsing"]?.status == "Fast")
+        #expect(byID["vpn"]?.verdict == .good)
+
+        let degraded = SuitabilityEngine.synthesizeDegradedExperience(
+            items: items,
+            monitorSample: sample,
+            currentJitter: 1.0,
+            effectiveLoss: 0.0
+        )
+        #expect(degraded == nil)
     }
 }
 

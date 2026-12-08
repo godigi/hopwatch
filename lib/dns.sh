@@ -5,6 +5,7 @@
 # Reads:  TARGET, DHCP_DNS_SERVERS
 # Writes: DNS_OK, DNS_LINES, SYS_RES, SYS_RES_ALL, SYS_RES_MS, DNS_NXDOMAIN_HIJACK_IP, IPV6_DNS_FAIL,
 #         DNS_PRIMARY_FAIL, DNS_FALLBACK_OK, PRIMARY_DNS, SECONDARY_DNS,
+#         DNS_SYS_FAIL, DNS_SYS_FAIL_NAMES,
 #         DNS_LOCAL_FAIL, DNS_LOCAL_BIND, DNS_UDP_SOCKETS, DNS_UDP_HOLDERS,
 #         DNS_UDP_TOP_SHARE_PCT, DNS_UDP_TOP_APP_BUNDLE, DNS_UDP_TOP_APP_NAME,
 #         DNS_TCP_DNS_OK (see dns_probe in lib/common.sh)
@@ -56,10 +57,15 @@ dns_run() {
       dns_names+=( "$TARGET" )
     fi
   fi
+  local -a _sys_ok_names=()
+  DNS_SYS_FAIL=0
+  DNS_SYS_FAIL_NAMES=""
   for name in "${dns_names[@]}"; do
     if [ -n "$SYS_RES" ]; then
       _primary_total_count=$((_primary_total_count+1))
-      if ! dns_check "$SYS_RES" "$name"; then
+      if dns_check "$SYS_RES" "$name"; then
+        _sys_ok_names+=( "$name" )
+      else
         dns_fail=$((dns_fail+1))
         _primary_fail_count=$((_primary_fail_count+1))
       fi
@@ -68,6 +74,40 @@ dns_run() {
     dns_check 8.8.8.8 "$name" || dns_fail=$((dns_fail+1))
   done
   [ "$dns_fail" -eq 0 ] && DNS_OK=1
+
+  # When TARGET is a bare apex domain (e.g. amazon.com), browsers typically
+  # redirect immediately to www.<TARGET>. If SYS_RES resolves www.<TARGET>,
+  # include it in the macOS lookup-service comparison so a stale negative
+  # cache on the www subdomain is caught even when the user passed the apex.
+  if [ -n "$TARGET" ] && [ -n "$SYS_RES" ] \
+     && [[ ! "$TARGET" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && "$TARGET" != *":"* ]] \
+     && [[ "$TARGET" != www.* && "$TARGET" == *.* ]]; then
+    local _dots="${TARGET//[^.]/}"
+    if [ "${#_dots}" -eq 1 ]; then
+      if dns_probe "$SYS_RES" "www.${TARGET}"; then
+        _sys_ok_names+=( "www.${TARGET}" )
+      fi
+    fi
+  fi
+
+  # Compare macOS's own lookup service (mDNSResponder) against the names
+  # SYS_RES already resolved via direct dig. dig bypasses mDNSResponder, so
+  # a domain SYS_RES answers directly while dscacheutil returns nothing
+  # proves a local lookup-service wedge or stale negative cache (D7).
+  if [ "${#_sys_ok_names[@]}" -gt 0 ] && declare -f dns_sys_lookup >/dev/null 2>&1; then
+    local _sn _s_rc
+    for _sn in "${_sys_ok_names[@]}"; do
+      _s_rc=0
+      dns_sys_lookup "$_sn" || _s_rc=$?
+      if [ "$_s_rc" -eq 2 ]; then
+        break
+      elif [ "$_s_rc" -eq 1 ]; then
+        DNS_SYS_FAIL=1
+        DNS_SYS_FAIL_NAMES+="${DNS_SYS_FAIL_NAMES:+, }${_sn}"
+        warn "macOS lookup service (mDNSResponder) failed to resolve ${_sn} while ${SYS_RES} answered directly"
+      fi
+    done
+  fi
 
   # Check for unresponsive primary resolver with silent secondary fallback (D5)
   if [ "$_primary_total_count" -gt 0 ] && [ "$_primary_fail_count" -eq "$_primary_total_count" ]; then
@@ -141,6 +181,8 @@ dns_run() {
     setvar DNS_FALLBACK_OK "$DNS_FALLBACK_OK"
     setvar PRIMARY_DNS "$PRIMARY_DNS"
     setvar SECONDARY_DNS "$SECONDARY_DNS"
+    setvar DNS_SYS_FAIL "$DNS_SYS_FAIL"
+    setvar DNS_SYS_FAIL_NAMES "$DNS_SYS_FAIL_NAMES"
     setvar DNS_LOCAL_FAIL "$DNS_LOCAL_FAIL"
     setvar DNS_LOCAL_BIND "$DNS_LOCAL_BIND"
     setvar DNS_UDP_SOCKETS "$DNS_UDP_SOCKETS"

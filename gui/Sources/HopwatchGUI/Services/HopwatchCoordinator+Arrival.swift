@@ -130,6 +130,10 @@ extension HopwatchCoordinator {
         if history.canonicalID(measured) == history.canonicalID(scanNetwork) {
             return true
         }
+        if scanNetwork.starts(with: "mac:"), measured.starts(with: "mac:") {
+            return false
+        }
+        let snapReadableSSID = Self.readableSSID(snapshot?.wifi?.ssid)
         if scanNetwork.starts(with: "gw:") {
             let gw = String(scanNetwork.dropFirst(3))
             if !NetworkIdentity.isPrivateOrLocalGateway(gw) {
@@ -144,26 +148,28 @@ extension HopwatchCoordinator {
         if measured.starts(with: "gw:") {
             let gw = String(measured.dropFirst(3))
             if !NetworkIdentity.isPrivateOrLocalGateway(gw) {
-                if let snapGw = snapshot?.gateway.ip, snapGw == gw {
+                if lastNetworkID == scanNetwork,
+                   let liveGw = monitor.latest?.link.gateway, liveGw == gw {
                     return true
                 }
             }
         }
         if scanNetwork.starts(with: "ssid:") {
             let ssid = String(scanNetwork.dropFirst(5))
-            if let snapSsid = snapshot?.wifi?.ssid, snapSsid == ssid {
-                return true
+            if let snapReadableSSID {
+                return snapReadableSSID == ssid
             }
-            if let live = liveSSID, live == ssid {
+            if let live = liveSSID, live == ssid,
+               lastNetworkID == nil || lastNetworkID == scanNetwork || lastNetworkID == measured {
                 return true
             }
         }
         if measured.starts(with: "ssid:") {
             let ssid = String(measured.dropFirst(5))
-            if let snapSsid = snapshot?.wifi?.ssid, snapSsid == ssid {
+            if lastNetworkID == scanNetwork, let live = liveSSID, live == ssid {
                 return true
             }
-            if let live = liveSSID, live == ssid {
+            if history.displayName(for: scanNetwork) == ssid {
                 return true
             }
         }
@@ -215,11 +221,13 @@ extension HopwatchCoordinator {
     }
 
     /// Forget the in-flight arrival check without writing a terminal
-    /// state. Used when a scan fails or is cancelled: the network stays
-    /// `.unchecked`, so the next sample retries with backoff.
+    /// state. Used when a scan fails or is cancelled: restores any prior
+    /// `.declined` state (e.g. cancelled `runDeclinedFullCheck`) or returns
+    /// to `.unchecked` so the next sample retries with backoff.
     func clearPendingArrival(failed: Bool = false) {
         if let id = pendingArrivalNetworkID {
-            setArrivalState(.unchecked, for: id)
+            let restoreState = pendingArrivalPriorState ?? .unchecked
+            setArrivalState(restoreState, for: id)
             if failed {
                 arrivalAttempts += 1
                 let delay = min(30 * pow(2, Double(arrivalAttempts - 1)), 300)
@@ -230,6 +238,7 @@ extension HopwatchCoordinator {
         pendingArrivalNetworkID = nil
         pendingArrivalDepth = nil
         pendingArrivalDecline = nil
+        pendingArrivalPriorState = nil
     }
 
     /// Whether the in-flight scan (if any) is an arrival check.
@@ -237,18 +246,26 @@ extension HopwatchCoordinator {
 
     /// The arrival card's override button: run the full check the policy
     /// declined, and record it as this network's arrival check.
-    func runDeclinedFullCheck() {
-        guard let id = arrivalNetworkID else { return }
+    @discardableResult
+    func runDeclinedFullCheck() -> Bool {
+        guard let id = arrivalNetworkID else { return false }
         // Marked before the scan starts for the reason given in
-        // `attemptArrival`; restored if the scan is declined.
-        let previousPending = (pendingArrivalNetworkID, pendingArrivalDepth, pendingArrivalDecline)
+        // `attemptArrival`; restored if the scan is declined or cancelled.
+        let previousPending = (pendingArrivalNetworkID, pendingArrivalDepth, pendingArrivalDecline, pendingArrivalPriorState)
+        let priorState = arrivalState
         pendingArrivalNetworkID = id
         pendingArrivalDepth = .full
         pendingArrivalDecline = nil
+        if case .declined = priorState {
+            pendingArrivalPriorState = priorState
+        } else {
+            pendingArrivalPriorState = nil
+        }
         guard runScan(depth: .full, reason: "you asked for the full check anyway") else {
-            (pendingArrivalNetworkID, pendingArrivalDepth, pendingArrivalDecline) = previousPending
-            return
+            (pendingArrivalNetworkID, pendingArrivalDepth, pendingArrivalDecline, pendingArrivalPriorState) = previousPending
+            return false
         }
         setArrivalState(.checking(depth: .full, startedAt: Date()), for: id)
+        return true
     }
 }

@@ -71,7 +71,7 @@ public enum MetricGlossary {
             key: "nat_topology",
             title: "NAT Topology & Double NAT",
             summary: "Network Address Translation maps local private device IPs to your single public IP. Double NAT means traffic passes through two consecutive routers doing translation.",
-            impact: "Double NAT causes issues with peer-to-peer gaming, VoIP calls, smart home devices, and remote access by creating conflicting network boundaries."
+            impact: "Common on mesh Wi-Fi, hotel, apartment, and modem-plus-router setups. Everyday browsing, streaming, calls, gaming, and outbound VPNs work normally; only inbound port forwarding or self-hosting servers is affected."
         ),
         Entry(
             key: "clock",

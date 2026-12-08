@@ -861,6 +861,21 @@ dns_probe() {
   return 1
 }
 
+# dns_sys_lookup NAME — resolve NAME through macOS's own lookup service
+# (mDNSResponder via dscacheutil), the exact path browsers and curl use.
+# Returns: 0 = resolved (has at least one IPv4 or IPv6 address),
+#          1 = lookup service returned no address (NXDOMAIN / negative cache / stuck),
+#          2 = dscacheutil unavailable (not measured).
+dns_sys_lookup() {
+  local name="$1" out
+  type dscacheutil >/dev/null 2>&1 || return 2
+  out="$(with_timeout 3 dscacheutil -q host -a name "$name" 2>/dev/null || true)"
+  if printf '%s\n' "$out" | grep -qE '^(ip_address|ipv6_address):[[:space:]]+[^[:space:]]'; then
+    return 0
+  fi
+  return 1
+}
+
 # Pipeline-target replacement for `tee -a "$LOG"`. Writes to log unconditionally;
 # also writes to stdout iff _should_print_stdout would.
 #
@@ -1189,7 +1204,14 @@ with_timeout() {
   local secs="$1"; shift
   ( "$@" ) &
   local cmd_pid=$!
-  ( sleep "$secs"; kill -TERM "$cmd_pid" 2>/dev/null ) >/dev/null 2>&1 &
+  # Wait on the child sleep inside a TERM trap so killing killer_pid also
+  # kills sleep instead of reparenting an orphaned sleep to PID 1.
+  (
+    sp=""
+    trap 'kill "$sp" 2>/dev/null; exit 0' TERM
+    sleep "$secs" & sp=$!; wait "$sp"
+    kill -TERM "$cmd_pid" 2>/dev/null
+  ) >/dev/null 2>&1 &
   local killer_pid=$!
   wait "$cmd_pid" 2>/dev/null
   local rc=$?
@@ -1438,7 +1460,7 @@ collect_parallel() {
     vars="$PAR_TMP/$name.vars"
     if [ -s "$out" ]; then
       if _should_print_stdout; then
-        if [ "${OPT_REDACT:-0}" -eq 1 ]; then
+        if [ "${REDACT:-0}" -eq 1 ]; then
           while IFS= read -r line || [ -n "$line" ]; do
             printf '%s\n' "$(_redact_line "$line")"
           done < "$out"

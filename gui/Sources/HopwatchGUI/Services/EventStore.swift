@@ -29,8 +29,8 @@ final class EventStore {
                 at: dir, withIntermediateDirectories: true)
             let fileURL = dir.appendingPathComponent("events.json")
 
-            // If no events file exists yet, migrate legacy events.json if present
-            if !FileManager.default.fileExists(atPath: fileURL.path), let appSupport {
+            // If no events file exists yet (for the default store), migrate legacy events.json if present
+            if directory == nil, !FileManager.default.fileExists(atPath: fileURL.path), let appSupport {
                 if let entries = try? FileManager.default.contentsOfDirectory(at: appSupport, includingPropertiesForKeys: nil) {
                     for legacyDir in entries where legacyDir.hasDirectoryPath {
                         let name = legacyDir.lastPathComponent

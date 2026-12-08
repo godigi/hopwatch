@@ -171,6 +171,7 @@ extension HopwatchCoordinator {
         latestSpeedTest = nil
         latestSpeedTestAt = nil
         latestSpeedTestNetwork = nil
+        latestSpeedTestVPNActive = nil
         lastKnownPublicInfo = nil
         didHydrateForNetwork = false
         routerAdminAvailable = false
@@ -182,7 +183,7 @@ extension HopwatchCoordinator {
         lastUnhealthySample = nil
         lastSeverity = "ok"
         previousActiveAlerts = [:]
-        alerts.invalidateConnection()
+        alerts.invalidateConnection(preservingGatewayTransitionTo: sample)
         heartbeatSeedMinSeq = 0
         heartbeat.reset()
         notifications.clearAnnouncedFaults()
@@ -212,6 +213,12 @@ extension HopwatchCoordinator {
         guard fullCheckIsSafe else {
             return runScan(depth: .alertTriggered, reason: reason)
         }
+        // If this network still has an unresolved arrival card (.unchecked or
+        // .declined), track the user-started full check as the arrival check so
+        // progress displays properly and the arrival card dismisses on completion.
+        if arrivalNetworkID != nil, (arrivalState == .unchecked || arrivalState.isDeclined) {
+            return runDeclinedFullCheck()
+        }
         return runScan(depth: .full, reason: reason)
     }
 
@@ -237,24 +244,29 @@ extension HopwatchCoordinator {
         let generation = connectionGeneration
         let scanNetwork = confirmedNetworkID
         let wasArrival = isArrivalCheck
-        if wasArrival {
-            preScanSample = nil
+        // Preserve any already-measured live sample from the current network
+        // (connection boundaries already cleared prior-network readings via
+        // `invalidateCurrentConnection`), so starting the arrival check after
+        // settling does not wipe the UI blank. Only clear heartbeat beats if no
+        // valid replies have landed yet (e.g. association-transient misses).
+        preScanSample = liveSample ?? preScanSample
+        if wasArrival && heartbeat.beats.allSatisfy(\.isMiss) {
             heartbeatSeedMinSeq = (monitor.latest?.seq ?? 0) + 1
             heartbeat.reset()
-        } else {
-            preScanSample = liveSample ?? preScanSample
         }
 
         monitor.pause(reason: Self.scanPauseReason)
-        heartbeat.pause()
+        heartbeat.pause(reason: Self.scanPauseReason)
         alerts.scanInProgress = true
 
         scanTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.scanWasAlertTriggered {
+                let sameConnection = (generation == self.connectionGeneration)
+                if self.scanWasAlertTriggered && !Task.isCancelled && sameConnection {
                     self.lastAlertTriggeredScanAt = Date()
                 }
+                self.scanTask = nil
                 self.isScanning = false
                 self.activeScanDepth = nil
                 self.scanStartedAt = nil
@@ -262,11 +274,11 @@ extension HopwatchCoordinator {
                 self.alerts.scanInProgress = false
                 self.alerts.scanEnded()
                 self.monitor.resume(reason: Self.scanPauseReason)
-                if wasArrival {
+                if wasArrival && sameConnection && self.heartbeat.beats.allSatisfy(\.isMiss) {
                     self.heartbeatSeedMinSeq = (self.monitor.latest?.seq ?? 0) + 1
                     self.heartbeat.reset()
                 }
-                self.heartbeat.resume()
+                self.heartbeat.resume(reason: Self.scanPauseReason)
                 self.syncAlertPauseState()
                 self.progress.processEnded(exit: nil)
             }
@@ -311,8 +323,9 @@ extension HopwatchCoordinator {
     }
 
     func cancelScan() {
+        // Keep `scanTask` until its defer runs so callers like `performRepair`
+        // (`if isScanning { await scanTask?.value }`) wait for teardown cleanly.
         scanTask?.cancel()
-        scanTask = nil
     }
 
     /// A successful speed-only check establishes identity even though it
@@ -324,6 +337,7 @@ extension HopwatchCoordinator {
             latestSpeedTest = speed
             latestSpeedTestAt = result.finishedAt
             latestSpeedTestNetwork = id
+            latestSpeedTestVPNActive = result.snapshot.vpn.active
         }
     }
 }

@@ -70,7 +70,7 @@ enum SuitabilityEngine {
                     if status == "Glitch risk" { return "Occasional audio glitches" }
                     return "Robotic audio & dropouts"
                 case .broken:
-                    return "Frequent call disconnections"
+                    return status == "Offline" ? "No internet connection" : "Frequent call disconnections"
                 case .unknown, .unmeasured:
                     return "Assessing call quality"
                 }
@@ -81,7 +81,7 @@ enum SuitabilityEngine {
                 case .degraded:
                     return "Occasional buffering or 720p"
                 case .broken:
-                    return "Frequent video buffering"
+                    return status == "Offline" ? "No internet connection" : "Frequent video buffering"
                 case .unknown, .unmeasured:
                     return "Assessing video stream"
                 }
@@ -94,7 +94,7 @@ enum SuitabilityEngine {
                     if status == "Spike risk" || status == "Lag spikes" { return "Intermittent hit registration lag" }
                     return "Player desync & rollbacks"
                 case .broken:
-                    return "Constant rubberbanding"
+                    return status == "Offline" ? "No internet connection" : "Constant rubberbanding"
                 case .unknown, .unmeasured:
                     return "Assessing game latency"
                 }
@@ -103,11 +103,10 @@ enum SuitabilityEngine {
                 case .good:
                     return "Clean route & single NAT"
                 case .degraded:
-                    if status == "Double NAT" { return "VoIP / tunnel rekeys risk" }
                     if status == "Reduced MTU" || status == "MTU clamped" { return "Fragmentation overhead" }
                     return "Tunnel rekeys or MTU choke"
                 case .broken:
-                    return "VPN tunnels fail to connect"
+                    return status == "Offline" ? "No internet connection" : "VPN tunnels fail to connect"
                 case .unknown, .unmeasured:
                     return "Assessing tunnel route"
                 }
@@ -119,7 +118,7 @@ enum SuitabilityEngine {
                     if status == "DNS slow" || status == "Slow lookups" { return "Initial domain lookup delay" }
                     return "Retransmissions delay web loads"
                 case .broken:
-                    return "Websites fail to load"
+                    return status == "Offline" ? "No internet connection" : "Websites fail to load"
                 case .unknown, .unmeasured:
                     return "Assessing web browsing"
                 }
@@ -224,11 +223,19 @@ enum SuitabilityEngine {
                 consequence: "Waiting for fresh readings"
             )
         }
-        if inputs.isSettling || inputs.isArrivalCheck {
-            let isCheckingNetwork = inputs.isArrivalCheck
-            let status = isCheckingNetwork ? "Checking…" : "Settling…"
-            let help = isCheckingNetwork ? "Running initial check on network." : "Stabilizing connection baseline."
-            return uniformItems(status: status, metric: "Measuring", help: help)
+        if inputs.isSettling {
+            return uniformItems(
+                status: "Settling…",
+                metric: "Measuring",
+                help: "Stabilizing connection baseline."
+            )
+        }
+        if inputs.isArrivalCheck && inputs.monitorSample == nil {
+            return uniformItems(
+                status: "Checking…",
+                metric: "Measuring",
+                help: "Running initial check on network."
+            )
         }
         return [
             saved("calls", "Calls", "video", inputs) ?? evaluateCalls(inputs),
@@ -463,6 +470,21 @@ enum SuitabilityEngine {
 
         let loss = inputs.resolvedLoss
         let downMbps = inputs.speedTest?.downMbps
+        let impacts = catalogImpacts(for: "streaming", in: inputs)
+
+        if impacts.contains("broken") {
+            let metric = loss > 0 ? LossFormatter.formatLoss(loss) : "Disrupted"
+            return Item(
+                id: "streaming",
+                title: "Streaming",
+                icon: "play.rectangle",
+                status: "Buffering",
+                metric: metric,
+                tint: Theme.ColorToken.red,
+                verdict: .broken,
+                helpText: "Network diagnostics indicate active disruptions preventing video playback"
+            )
+        }
 
         if let mbps = downMbps {
             let speedStr = mbps >= 10.0 ? String(format: "%.0f Mbps ↓", mbps) : String(format: "%.1f Mbps ↓", mbps)
@@ -482,11 +504,16 @@ enum SuitabilityEngine {
                     verdict: .broken,
                     helpText: help
                 )
-            } else if mbps < 8.0 || loss >= Cutoff.lossWarnPct {
+            } else if impacts.contains("degraded") || mbps < 8.0 || loss >= Cutoff.lossWarnPct {
                 let metric = loss >= Cutoff.lossWarnPct ? LossFormatter.formatLoss(loss) : speedStr
-                let help = loss >= Cutoff.lossWarnPct
-                    ? "Packet loss (≥\(Int(Cutoff.lossWarnPct))%) causes throughput drops, forcing video players to downgrade to standard definition (SD)"
-                    : "Limited download speed (<8.0 Mbps) restricts streaming to standard definition (SD)"
+                let help: String
+                if impacts.contains("degraded") && mbps >= 8.0 && loss < Cutoff.lossWarnPct {
+                    help = "Network diagnostics indicate active issues that may degrade video streaming"
+                } else if loss >= Cutoff.lossWarnPct {
+                    help = "Packet loss (≥\(Int(Cutoff.lossWarnPct))%) causes throughput drops, forcing video players to downgrade to standard definition (SD)"
+                } else {
+                    help = "Limited download speed (<8.0 Mbps) restricts streaming to standard definition (SD)"
+                }
                 return Item(
                     id: "streaming",
                     title: "Streaming",
@@ -524,10 +551,9 @@ enum SuitabilityEngine {
 
         // When speed test is not available yet:
         // Ping is NOT used to degrade streaming. Only catastrophic loss degrades it.
-        let impacts = catalogImpacts(for: "streaming", in: inputs)
         let metric = loss > 0 ? LossFormatter.formatLoss(loss) : "Clean link"
 
-        if impacts.contains("broken") || loss >= Cutoff.lossCritPct {
+        if loss >= Cutoff.lossCritPct {
             return Item(
                 id: "streaming",
                 title: "Streaming",
@@ -609,7 +635,7 @@ enum SuitabilityEngine {
         // declared AND no usable RTT came back. Loss, jitter and catalog
         // impacts still judge below; only the "all clear" is reworded, because
         // without RTT the most that can be said is that TCP connects.
-        let pingFiltered = rtt == nil && inputs.filtering.any
+        let pingFiltered = rtt == nil && inputs.filtering.internetLeg
         let lossOrCatalogKnown = loss >= Cutoff.lossWarnPct || impacts.contains("broken") || impacts.contains("degraded")
 
         guard rtt != nil || pingFiltered || lossOrCatalogKnown else {
@@ -669,9 +695,9 @@ enum SuitabilityEngine {
             } else if jitter >= Cutoff.jitterWarnMs {
                 status = "Lag spikes"
                 help = "High jitter causes sudden latency spikes and micro-stutter"
-            } else if ping < 35.0 && jitter < 10.0 && loss == 0.0 {
+            } else if ping <= 80.0 && jitter < 15.0 && loss == 0.0 {
                 status = "Spike risk"
-                help = "Channel contention or route issues may cause occasional latency spikes despite low average ping"
+                help = "Channel contention or route issues may cause occasional latency spikes despite normal average ping"
             } else {
                 status = "Lag likely"
                 help = "Network conditions or route issues may cause intermittent lag in games"
@@ -735,7 +761,7 @@ enum SuitabilityEngine {
     }
 
     // MARK: - 4. VPN / Remote Access
-    /// Primary factors: Double NAT, MTU clamping (below the CLI's standard MTU), active tunnels.
+    /// Primary factors: MTU clamping (below the CLI's standard MTU), active tunnels.
     static func evaluateVPN(_ inputs: Inputs) -> Item {
         if !inputs.isLinkUp {
             return Item(
@@ -762,19 +788,6 @@ enum SuitabilityEngine {
                 tint: Theme.ColorToken.red,
                 verdict: .broken,
                 helpText: "Network route or firewall blocking VPN tunnel traffic"
-            )
-        }
-
-        if inputs.isDoubleNat {
-            return Item(
-                id: "vpn",
-                title: "VPN / Remote",
-                icon: "shield",
-                status: "Double NAT",
-                metric: "Tunnel risk",
-                tint: Theme.ColorToken.amber,
-                verdict: .degraded,
-                helpText: "Multiple NAT layers may interfere with incoming connections and peer tunnels"
             )
         }
 
@@ -1041,9 +1054,9 @@ enum SuitabilityEngine {
             }
             let minorGWLoss = effectiveGWLoss < 2.0 && inetLoss > effectiveGWLoss
             if loss > 0 && jitter >= 5.0 {
-                if inetLoss > 0 && minorGWLoss && (monitorSample?.gateway.rttJitterMs ?? 0.0) >= Cutoff.jitterWarnMs {
+                if inetLoss > 0 && minorGWLoss, let gwJitter = monitorSample?.gateway.rttJitterMs, gwJitter >= Cutoff.jitterWarnMs {
                     let jitLabel = isWiFi ? "Wi-Fi jitter" : "jitter to router"
-                    subtitle = String(format: "%@ internet packet loss · %.0fms %@%@", LossFormatter.formatPct(inetLoss), jitter, jitLabel, streamNote)
+                    subtitle = String(format: "%@ internet packet loss · %.0fms %@%@", LossFormatter.formatPct(inetLoss), gwJitter, jitLabel, streamNote)
                 } else if effectiveGWLoss > 0 && inetLoss < 1.0 {
                     let lossLabel = isWiFi ? "Wi-Fi packet loss" : "packet loss to router"
                     subtitle = String(format: "%@ %@ · %.0fms jitter%@", LossFormatter.formatPct(effectiveGWLoss), lossLabel, jitter, streamNote)
@@ -1059,9 +1072,12 @@ enum SuitabilityEngine {
                 } else {
                     subtitle = String(format: "%@%@%@", LossFormatter.formatPacketLoss(loss), targetSuffix, streamNote)
                 }
-            } else {
+            } else if jitter >= Cutoff.jitterWarnMs {
                 let ping = monitorSample?.internet.rttAvgMs ?? 0.0
                 subtitle = String(format: "%.0f ms ping · %.0fms jitter%@", ping, jitter, streamNote)
+            } else {
+                let ping = monitorSample?.internet.rttAvgMs ?? 0.0
+                subtitle = String(format: "%.0f ms ping · %.0fms jitter (idle)%@", ping, jitter, streamNote)
             }
         } else if callsBroken || callsDegraded {
             if callsBroken {
@@ -1179,7 +1195,11 @@ enum SuitabilityEngine {
     private static func catalogRule(impacting activity: String, in inputs: Inputs) -> RulesCatalog.Rule? {
         guard let catalog = inputs.catalog else { return nil }
         for ruleID in inputs.firedRules {
-            if let rule = catalog[ruleID], rule.impacts?[activity] != nil { return rule }
+            if let rule = catalog[ruleID],
+               !(rule.severity == "info" && rule.id != "AV-2"),
+               rule.impacts?[activity] != nil {
+                return rule
+            }
         }
         return nil
     }
@@ -1220,7 +1240,9 @@ enum SuitabilityEngine {
     private static func catalogImpacts(for activity: String, in inputs: Inputs) -> [String] {
         guard let catalog = inputs.catalog else { return [] }
         return inputs.firedRules.compactMap { ruleID in
-            catalog[ruleID]?.impacts?[activity]
+            guard let rule = catalog[ruleID],
+                  !(rule.severity == "info" && rule.id != "AV-2") else { return nil }
+            return rule.impacts?[activity]
         }
     }
 }

@@ -26,7 +26,7 @@ enum AvailabilityEngine {
     }
 
     /// Complete disconnection rules matching lib/thresholds.sh THRESH_AV_OUTAGE_RULES
-    static let hardOutageRules: Set<String> = ["N1", "N1b", "N1c", "P1", "P2", "ND-1"]
+    static let hardOutageRules: Set<String> = ["N1", "N1b", "N1c", "P1", "P2"]
 
     /// Severe disruptions that make the connection effectively unusable
     static let severeDisruptionRules: Set<String> = ["L1", "G2", "CONN-1"]
@@ -57,16 +57,24 @@ enum AvailabilityEngine {
 
         for entry in folded {
             guard let ruleID = entry.ruleID else { continue }
-            let ongoingElapsed = entry.isOngoing ? max(0, now.timeIntervalSince(entry.latest)) : 0
-            let durationS = Int(round((entry.totalDuration ?? 0) + ongoingElapsed))
+            // Only treat an unpaired episode as still ongoing if it began in the
+            // current connection session (an unpaired fire from before the user
+            // reconnected / woke / relaunched is a stale unclosed record, not
+            // hours of phantom ongoing downtime).
+            let stillActiveInSession = entry.isOngoing
+                && (networkConnectedAt == nil || entry.latest >= networkConnectedAt!)
+            let ongoingElapsed = stillActiveInSession ? max(0, now.timeIntervalSince(entry.latest)) : 0
+            let totalDurationS = Int(round((entry.totalDuration ?? 0) + ongoingElapsed))
+            let singleLongest = max(entry.longestDuration ?? entry.totalDuration ?? 0, ongoingElapsed)
+            let longestDurationS = Int(round(singleLongest))
             if hardOutageRules.contains(ruleID) {
                 liveHardOutages += max(1, entry.occurrences)
-                liveHardDowntimeS += durationS
-                liveHardLongestS = max(liveHardLongestS, durationS)
+                liveHardDowntimeS += totalDurationS
+                liveHardLongestS = max(liveHardLongestS, longestDurationS)
             } else if severeDisruptionRules.contains(ruleID) {
                 liveDisruptions += max(1, entry.occurrences)
-                liveDisruptionDowntimeS += durationS
-                liveDisruptionLongestS = max(liveDisruptionLongestS, durationS)
+                liveDisruptionDowntimeS += totalDurationS
+                liveDisruptionLongestS = max(liveDisruptionLongestS, longestDurationS)
             }
         }
 
@@ -188,7 +196,7 @@ enum AvailabilityEngine {
             }
         }
 
-        if heartbeatTotal > 30 {
+        if networkConnectedAt != nil, heartbeatTotal > 30 {
             return "Last 24 hours · Continuously monitored"
         }
 

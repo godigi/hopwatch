@@ -179,7 +179,10 @@ def compose_summary(overall: str | None, offender_phrases: list[str],
     if overall is None:
         return "Not enough checks on this network to judge it yet."
     if overall == "ok":
-        return f"Usually healthy across {n} checks."
+        if n_checks <= 0:
+            return "Measured metrics look healthy — no full checks recorded yet."
+        noun = "check" if n_checks == 1 else "checks"
+        return f"Usually healthy across {n} {noun}."
     fragment = _join_fragments(offender_phrases)
     if overall == "warn":
         return f"Usually healthy — but {fragment}."

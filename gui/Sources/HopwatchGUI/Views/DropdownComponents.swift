@@ -599,6 +599,143 @@ struct MenuStatusHeroView: View {
     }
 }
 
+/// Unified, congruent top progress card rendered during new-network arrival
+/// checks and user-initiated full / speed checks in the menu bar dropdown.
+///
+/// Centralizes the single spinner, plain-English active step, learned ETA (or
+/// step count), determinate progress bar, and chronological milestone strip so
+/// progress never leaks into unrelated cards below (like Ping Heartbeat).
+struct MenuCheckProgressHeroView: View {
+    let headline: String
+    var eyebrow: String? = nil
+    let snapshot: ScanProgressSummary.Snapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: Theme.Radius.statusIcon)
+                        .fill(Theme.ColorToken.blue.opacity(0.14))
+                        .frame(width: 30, height: 30)
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                .frame(width: 30, height: 30)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    if let eyebrow, !eyebrow.isEmpty {
+                        Text(eyebrow.uppercased())
+                            .font(.system(size: 9, weight: .bold))
+                            .kerning(0.6)
+                            .foregroundStyle(Theme.ColorToken.blue)
+                    }
+                    Text(headline)
+                        .font(.system(size: 16, weight: .semibold))
+                        .kerning(-0.35)
+                        .foregroundStyle(Theme.ColorToken.ink)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 4)
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(snapshot.activityText)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.ColorToken.ink.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 6)
+
+                if let trailing = snapshot.trailingText {
+                    Text(trailing)
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Theme.ColorToken.muted)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
+            }
+
+            if let fraction = snapshot.fraction {
+                GeometryReader { geo in
+                    let clamped = min(max(fraction, 0.04), 1.0)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Theme.ColorToken.blue.opacity(0.15))
+                        Capsule()
+                            .fill(Theme.ColorToken.blue)
+                            .frame(width: max(8, geo.size.width * CGFloat(clamped)))
+                            .animation(.easeInOut(duration: 0.25), value: clamped)
+                    }
+                }
+                .frame(height: 5)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(Theme.ColorToken.blue)
+                    .controlSize(.mini)
+            }
+
+            if !snapshot.stages.isEmpty {
+                HStack(spacing: 0) {
+                    ForEach(Array(snapshot.stages.enumerated()), id: \.element.id) { idx, stage in
+                        if idx > 0 {
+                            Spacer(minLength: 4)
+                        }
+                        stageItem(stage)
+                    }
+                }
+                .padding(.top, 1)
+            }
+        }
+        .padding(12)
+        .background(Theme.ColorToken.blueWash, in: RoundedRectangle(cornerRadius: Theme.Radius.routeCard))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.routeCard)
+                .strokeBorder(Theme.ColorToken.blue.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    private func stageItem(_ stage: ScanProgressSummary.Stage) -> some View {
+        HStack(spacing: 4) {
+            switch stage.state {
+            case .done:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.green)
+            case .active:
+                ZStack {
+                    Circle()
+                        .fill(Theme.ColorToken.blue.opacity(0.22))
+                        .frame(width: 10, height: 10)
+                    Circle()
+                        .fill(Theme.ColorToken.blue)
+                        .frame(width: 5.5, height: 5.5)
+                }
+            case .skipped:
+                Image(systemName: "minus.circle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.ColorToken.quiet)
+            case .pending:
+                Image(systemName: "circle")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Theme.ColorToken.quiet)
+            }
+
+            Text(stage.title)
+                .font(.system(size: 10.5, weight: stage.state == .active ? .semibold : .medium))
+                .foregroundStyle(
+                    stage.state == .active ? Theme.ColorToken.blue
+                    : (stage.state == .done ? Theme.ColorToken.ink.opacity(0.75) : Theme.ColorToken.quiet)
+                )
+                .lineLimit(1)
+        }
+        .help(stage.tooltip)
+    }
+}
+
 struct ConnectionRouteView: View {
     let wifiReadingLabel: String
     let wifiReadingValue: String
@@ -627,6 +764,7 @@ struct ConnectionRouteView: View {
 
     var wifiWarning: Bool = false
     var isWifiLaggy: Bool = false
+    var macStatusKnown: Bool = true
     var routerAdminURL: URL? = nil
     var routerAdminAvailable: Bool = false
     var jitterLabel: String = "Jitter"
@@ -697,7 +835,7 @@ struct ConnectionRouteView: View {
                         isWarning: !macStatusGood,
                         statusGood: macStatusGood,
                         flag: nil,
-                        state: linkDown ? .down : (!macStatusGood && !wifiWarning ? .unknown : .normal)
+                        state: linkDown ? .down : (!macStatusKnown ? .unknown : .normal)
                     )
 
                     Text("This Mac")
@@ -972,12 +1110,16 @@ struct ConnectionRouteView: View {
                          state: HopState = .normal) -> some View {
         ZStack {
             Circle()
-                .fill(state == .down ? Theme.ColorToken.redWash : (isWarning ? Theme.ColorToken.amberWash : Theme.ColorToken.nodeBackground))
+                .fill(state == .down ? Theme.ColorToken.redWash
+                      : state == .unknown ? Theme.ColorToken.nodeBackground
+                      : (isWarning ? Theme.ColorToken.amberWash : Theme.ColorToken.nodeBackground))
                 .frame(width: 56, height: 56)
                 .shadow(color: Color.black.opacity(0.04), radius: 3, y: 1)
                 .overlay(
                     Circle()
-                        .strokeBorder(state == .down ? Theme.ColorToken.red.opacity(0.5) : (isWarning ? Color(red: 0xe9/255.0, green: 0xc4/255.0, blue: 0x86/255.0) : Theme.ColorToken.line), lineWidth: 1)
+                        .strokeBorder(state == .down ? Theme.ColorToken.red.opacity(0.5)
+                                      : state == .unknown ? Theme.ColorToken.line
+                                      : (isWarning ? Color(red: 0xe9/255.0, green: 0xc4/255.0, blue: 0x86/255.0) : Theme.ColorToken.line), lineWidth: 1)
                 )
 
             Image(systemName: icon)
@@ -1052,7 +1194,7 @@ struct ExperienceGridView: View {
 
             let dividerPadding: CGFloat = browsing != nil ? 6 : 8
 
-            HStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
                 item(title: "Calls", icon: "video", status: calls)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1119,6 +1261,7 @@ struct MenuSpeedView: View {
     let meta: String
     var isScanning: Bool = false
     var isSpeedTesting: Bool = false
+    var isDisabled: Bool = false
     var speedProgress: ScanProgress.Speed? = nil
     var onRunSpeedTest: (() -> Void)? = nil
     var onCancelSpeedTest: (() -> Void)? = nil
@@ -1128,43 +1271,42 @@ struct MenuSpeedView: View {
     var body: some View {
         HStack(alignment: .center) {
             if isSpeedTesting {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
+                HStack(spacing: 16) {
+                    let liveDown = speedProgress?.downloadMbps
+                        .map { $0 >= 10 ? String(format: "%.0f", $0) : String(format: "%.1f", $0) }
+                        ?? (speedProgress?.direction == .download ? speedProgress?.mbps.map { $0 >= 10 ? String(format: "%.0f", $0) : String(format: "%.1f", $0) } : nil)
+                        ?? "—"
+                    let liveUp = speedProgress?.uploadMbps
+                        .map { $0 >= 10 ? String(format: "%.0f", $0) : String(format: "%.1f", $0) }
+                        ?? (speedProgress?.direction == .upload ? speedProgress?.mbps.map { $0 >= 10 ? String(format: "%.0f", $0) : String(format: "%.1f", $0) } : nil)
+                        ?? "—"
+                    let downActive = speedProgress?.direction == .download
+                    let upActive = speedProgress?.direction == .upload
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text(speedProgress?.directionSymbol.map { "\($0) " } ?? "")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(Theme.ColorToken.blue)
-                            Text(speedProgress?.stage.isEmpty == false ? PhaseLabel.humanised(speedProgress!.stage) : "Testing speed…")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Theme.ColorToken.ink)
-                            if let mbps = speedProgress?.mbps {
-                                Text(String(format: "%.1f Mbps", mbps))
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(Theme.ColorToken.blue)
-                            }
-                        }
-                        Text("Measuring throughput…")
-                            .font(.system(size: 9))
+                    HStack(spacing: 3) {
+                        Text("↓ \(liveDown)")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(downActive ? Theme.ColorToken.blue : Theme.ColorToken.ink)
+                        Text("Mbps")
+                            .font(.system(size: 10))
                             .foregroundStyle(Theme.ColorToken.muted)
                     }
-
-                    Spacer()
-
-                    if let onCancelSpeedTest {
-                        Button("Cancel", action: onCancelSpeedTest)
-                            .buttonStyle(.plain)
-                            .font(.system(size: 10, weight: .medium))
+                    HStack(spacing: 3) {
+                        Text("↑ \(liveUp)")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(upActive ? Theme.ColorToken.blue : Theme.ColorToken.ink)
+                        Text("Mbps")
+                            .font(.system(size: 10))
                             .foregroundStyle(Theme.ColorToken.muted)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Theme.ColorToken.nodeBackground)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.ColorToken.line, lineWidth: 1))
                     }
                 }
+
+                Spacer()
+
+                Text(speedProgress?.direction == .download ? "Measuring download…"
+                     : (speedProgress?.direction == .upload ? "Measuring upload…" : "Measuring speed…"))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.ColorToken.blue)
             } else {
                 HStack(spacing: 16) {
                     HStack(spacing: 3) {
@@ -1219,10 +1361,10 @@ struct MenuSpeedView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .disabled(isScanning)
-                        .opacity(isScanning ? 0.5 : 1.0)
+                        .disabled(isScanning || isDisabled)
+                        .opacity((isScanning || isDisabled) ? 0.5 : 1.0)
                         .onHover { isHovering = $0 }
-                        .help("Run focused download & upload speed test")
+                        .help(isDisabled ? "Connect and sign in to run a speed test" : "Run focused download & upload speed test")
                     }
                 }
             }
@@ -1298,6 +1440,7 @@ struct MenuActivitySnippetView: View {
 
 struct MenuActionsView: View {
     let isScanning: Bool
+    var isLinkDown: Bool = false
     let onOpenDashboard: () -> Void
     let onRunFullCheck: () -> Void
     let onCancelScan: () -> Void
@@ -1321,27 +1464,11 @@ struct MenuActionsView: View {
             if isScanning {
                 Button(action: onCancelScan) {
                     HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
+                        Image(systemName: "xmark.circle")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.ColorToken.muted)
                         Text("Cancel check")
                             .font(.system(size: 12, weight: .medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(Theme.ColorToken.line, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-            } else {
-                Button(action: onRunFullCheck) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "stethoscope")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.ColorToken.muted)
-                        Text("Run full check")
-                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.ColorToken.ink)
                     }
                     .frame(maxWidth: .infinity)
@@ -1357,6 +1484,32 @@ struct MenuActionsView: View {
                     )
                 }
                 .buttonStyle(.plain)
+            } else {
+                Button(action: onRunFullCheck) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "stethoscope")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                        Text("Run full check")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(isLinkDown ? Theme.ColorToken.muted : Theme.ColorToken.ink)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Theme.ColorToken.nodeBackground)
+                            .shadow(color: Color.black.opacity(0.04), radius: 2, y: 1)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Theme.ColorToken.line, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(isLinkDown)
+                .opacity(isLinkDown ? 0.55 : 1.0)
+                .help(isLinkDown ? "Connect to a network to run a full check" : "Run a full diagnostic check")
             }
         }
     }

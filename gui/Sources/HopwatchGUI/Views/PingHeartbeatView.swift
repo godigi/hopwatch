@@ -49,6 +49,11 @@ struct PingHeartbeatView: View {
         !isScanning && !linkDown && !isPaused && coordinator.latestSampleIsStale
     }
 
+    private var isCaptivePortal: Bool {
+        coordinator.liveSample?.publicInfo.captivePortal == true
+            || (coordinator.liveSample?.status.rules.contains("CP-1") ?? false)
+    }
+
     private var gatewayIP: String? {
         coordinator.liveSample?.link.gateway
             ?? coordinator.monitor.latest?.link.gateway
@@ -139,8 +144,8 @@ struct PingHeartbeatView: View {
                 Image(systemName: "heart.slash.fill")
                     .foregroundStyle(.red)
             } else if isScanning {
-                Image(systemName: "circle.dashed")
-                    .foregroundStyle(Theme.ColorToken.blue)
+                Image(systemName: "pause.circle.fill")
+                    .foregroundStyle(Theme.ColorToken.muted)
             } else if isNotReporting {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(Theme.ColorToken.amber)
@@ -172,15 +177,13 @@ struct PingHeartbeatView: View {
     private var liveCadenceBadge: some View {
         let badgeTint: Color = {
             if linkDown { return Theme.ColorToken.red }
-            if isScanning { return Theme.ColorToken.blue }
             if isNotReporting { return Theme.ColorToken.amber }
-            if isPaused || isTargetFiltered { return Theme.ColorToken.muted }
+            if isPaused || isScanning || isTargetFiltered { return Theme.ColorToken.muted }
             return Theme.ColorToken.green
         }()
         let badgeText: String = {
             if isScanning {
-                if coordinator.isBackgroundInvestigating { return "Paused · check" }
-                return isArrivalCheck ? "Checking" : (heartbeat.recentBeats.isEmpty ? "Testing" : "Paused · check")
+                return "Paused · check"
             }
             if linkDown { return "No link" }
             if isPaused { return "Paused" }
@@ -196,11 +199,11 @@ struct PingHeartbeatView: View {
                 .scaleEffect((linkDown || isPaused || isNotReporting || isTargetFiltered || isScanning) ? 1.0 : livePulseScale)
             Text(badgeText)
                 .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(isScanning ? Theme.ColorToken.blue : Theme.ColorToken.muted)
+                .foregroundStyle(Theme.ColorToken.muted)
         }
         .padding(.horizontal, 4.5)
         .padding(.vertical, 1.5)
-        .background(isScanning ? Theme.ColorToken.blueWash : Theme.ColorToken.neutralWash)
+        .background(Theme.ColorToken.neutralWash)
         .clipShape(Capsule())
     }
 
@@ -214,7 +217,9 @@ struct PingHeartbeatView: View {
         } label: {
             HStack(spacing: 3) {
                 Circle()
-                    .fill(linkDown ? Theme.ColorToken.red : (isScanning ? Theme.ColorToken.blue : (isPaused ? Theme.ColorToken.muted : (isTargetFiltered ? Theme.ColorToken.muted : Theme.ColorToken.green))))
+                    .fill(linkDown ? Theme.ColorToken.red
+                          : (isNotReporting ? Theme.ColorToken.amber
+                             : ((isPaused || isScanning || isTargetFiltered) ? Theme.ColorToken.muted : Theme.ColorToken.green)))
                     .frame(width: 4.5, height: 4.5)
                 Text(heartbeat.target)
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
@@ -273,10 +278,6 @@ struct PingHeartbeatView: View {
                 .padding(.vertical, 1.5)
                 .background(Color.red.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 3))
-        } else if isScanning && heartbeat.recentBeats.isEmpty {
-            Text(isArrivalCheck ? "CHECKING" : "TESTING")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(Theme.ColorToken.blue)
         } else if isPaused || isScanning {
             Text("PAUSED")
                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
@@ -387,14 +388,17 @@ struct PingHeartbeatView: View {
                     }
                 }
             } else if isScanning && heartbeat.recentBeats.isEmpty {
-                // Scanning / Testing View (only when no beats have been collected yet)
+                // Paused watermark during scan when no beats have been collected yet —
+                // check progress itself lives solely in the unified top hero card.
                 ZStack {
                     Theme.ColorToken.nodeBackground
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text(coordinator.activeScanProgressSubtitle ?? (isArrivalCheck ? "Checking new network…" : "Diagnostic check in progress…"))
-                            .font(.system(size: 10, weight: .medium))
+                    VStack(spacing: 3) {
+                        Rectangle()
+                            .stroke(style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                            .foregroundStyle(Theme.ColorToken.blue.opacity(0.35))
+                            .frame(height: 1)
+                        Text("Paused while network check runs")
+                            .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(Theme.ColorToken.muted)
                     }
                 }
@@ -455,7 +459,7 @@ struct PingHeartbeatView: View {
                 if beats.isEmpty {
                     ZStack {
                         Theme.ColorToken.nodeBackground
-                        Text("Acquiring live heartbeat…")
+                        Text(isCaptivePortal ? "Sign in required — internet pings blocked" : "Acquiring live heartbeat…")
                             .font(.system(size: 9.5))
                             .foregroundStyle(Theme.ColorToken.muted)
                     }
@@ -478,7 +482,7 @@ struct PingHeartbeatView: View {
     private var footerStatsRow: some View {
         HStack {
             if isScanning && heartbeat.recentBeats.isEmpty {
-                Text(isArrivalCheck ? "Awaiting first check results…" : "Sampling paused during check")
+                Text("Live 1s ping resumes after check")
                     .font(.system(size: 9))
                     .foregroundStyle(Theme.ColorToken.muted)
                 Spacer()

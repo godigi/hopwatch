@@ -158,6 +158,12 @@ final class RulesCatalogStore {
     private static func readFromDisk(version: String) -> RulesCatalog? {
         guard let url = cacheFileURL(version: version),
               let data = try? Data(contentsOf: url) else { return nil }
+        if let exeURL = Bundle.main.executableURL,
+           let exeDate = (try? FileManager.default.attributesOfItem(atPath: exeURL.path))?[.modificationDate] as? Date,
+           let cacheDate = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+           cacheDate < exeDate {
+            return nil
+        }
         return try? JSONDecoder().decode(RulesCatalog.self, from: data)
     }
 

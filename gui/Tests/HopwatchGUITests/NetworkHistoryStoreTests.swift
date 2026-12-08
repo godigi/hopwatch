@@ -347,4 +347,40 @@ import Testing
         store.setNote(nil, for: netID)
         #expect(store.note(for: netID) == nil)
     }
+
+    @Test @MainActor func historyCSVExportPopulatesLossFromRealCLIMetricKeys() {
+        let store = HistoryStore()
+        let netID = "mac:aa:bb:cc:dd:ee:01"
+        let run = HistoryDocument.Run(
+            ts: "2026-11-10T12:00:00Z",
+            runID: "2026-11-10.abcdef12",
+            networkID: netID,
+            version: "1.24.1",
+            runMode: "full",
+            severity: "warn",
+            rules: ["L2"],
+            rootCause: "Moderate internet packet loss",
+            metrics: [
+                "gateway_rtt_ms": 3.2,
+                "inet_rtt_ms": 22.8,
+                "gateway_loss_pct": 0.0,
+                "inet_loss_pct": 12.5,
+                "gateway_jitter_ms": 1.4,
+                "speedtest.down_mbps": 180.5,
+                "speedtest.up_mbps": 42.0
+            ]
+        )
+        store.adoptRunsForTesting([run])
+
+        let csv = store.exportNetworkHistoryCSV(networkID: netID)
+        #expect(csv.contains("full,warn,3.2,22.8,12.5,1.4,180.5,42.0,\"L2\",\"Moderate internet packet loss\""))
+    }
+
+    @Test @MainActor func canRenameRejectsPrivateGatewayKeysOnly() {
+        let store = HistoryStore()
+        #expect(store.canRename("gw:192.168.1.1") == false)
+        #expect(store.canRename("192.168.1.1") == false)
+        #expect(store.canRename("mac:aa:bb:cc:dd:ee:ff") == true)
+        #expect(store.canRename("ssid:HomeWiFi") == true)
+    }
 }

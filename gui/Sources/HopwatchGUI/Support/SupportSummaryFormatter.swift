@@ -143,12 +143,105 @@ enum SupportSummaryFormatter {
             return nil
         }
 
+        private static let userHomePathRegex = try? NSRegularExpression(
+            pattern: #"/Users/[^/\s,;:\)\]"']+"#
+        )
+        private static let macAddressRegex = try? NSRegularExpression(
+            pattern: #"(?<![0-9A-Za-z])(?:[0-9A-Fa-f]{1,2}([:-]))(?:[0-9A-Fa-f]{1,2}\1){4}[0-9A-Fa-f]{1,2}(?![0-9A-Za-z]|:[0-9A-Fa-f])"#
+        )
+        private static let ipAddressRegex = try? NSRegularExpression(
+            pattern: #"\b\d{1,3}(?:\.\d{1,3}){3}\b|(?<![0-9A-Za-z])(?=[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:)[0-9A-Fa-f:]{3,}(?![0-9A-Za-z]|\.[0-9A-Za-z])"#
+        )
+        private static let probeTargets: Set<String> = ["1.1.1.1", "8.8.8.8"]
+
+        private static func isSafeIPv4(_ s: String) -> Bool {
+            if probeTargets.contains(s) { return true }
+            var addr = in_addr()
+            guard inet_pton(AF_INET, s, &addr) == 1 else { return true } // not a real IPv4
+            let host = UInt32(bigEndian: addr.s_addr)
+            let b0 = (host >> 24) & 0xFF
+            let b1 = (host >> 16) & 0xFF
+            if b0 == 10 { return true }                                // 10.0.0.0/8
+            if b0 == 172 && (16...31).contains(b1) { return true }     // 172.16.0.0/12
+            if b0 == 192 && b1 == 168 { return true }                  // 192.168.0.0/16
+            if b0 == 100 && (64...127).contains(b1) { return true }    // 100.64.0.0/10 (CGNAT)
+            if b0 == 127 { return true }                               // 127.0.0.0/8 (loopback)
+            if b0 == 169 && b1 == 254 { return true }                  // 169.254.0.0/16 (link-local)
+            return false
+        }
+
+        private static func peelIPv6Candidate(_ raw: String) -> (body: String, lead: String, trail: String)? {
+            let candidates: [(Int, Int)] = [(0, 0), (0, 1), (1, 0), (1, 1)]
+            for (leadCount, trailCount) in candidates {
+                if leadCount == 1 && (raw.hasPrefix("::") || !raw.hasPrefix(":")) { continue }
+                if trailCount == 1 && (raw.hasSuffix("::") || !raw.hasSuffix(":")) { continue }
+                guard raw.count > leadCount + trailCount else { continue }
+                let start = raw.index(raw.startIndex, offsetBy: leadCount)
+                let end = raw.index(raw.endIndex, offsetBy: -trailCount)
+                let body = String(raw[start..<end])
+                var addr = in6_addr()
+                if inet_pton(AF_INET6, body, &addr) == 1 {
+                    return (body, String(raw[..<start]), String(raw[end...]))
+                }
+            }
+            return nil
+        }
+
+        private static func isSafeIPv6(_ body: String) -> Bool {
+            var addr = in6_addr()
+            guard inet_pton(AF_INET6, body, &addr) == 1 else { return true }
+            let bytes: [UInt8] = withUnsafeBytes(of: &addr) { Array($0) }
+            guard bytes.count == 16 else { return false }
+            // ::1 loopback
+            if bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true }
+            // fc00::/7 unique local
+            if (bytes[0] & 0xFE) == 0xFC { return true }
+            // fe80::/10 link-local — keep generic (e.g. fe80::1), redact EUI-64 (ff:fe in bytes 11..12)
+            if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 {
+                let isEUI64 = (bytes[11] == 0xFF && bytes[12] == 0xFE)
+                return !isEUI64
+            }
+            return false
+        }
+
+        private static func sweepDefenseInDepth(_ text: String) -> String {
+            var out = text
+            if let regex = userHomePathRegex {
+                let range = NSRange(out.startIndex..., in: out)
+                out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: "/Users/\(token)")
+            }
+            if let regex = macAddressRegex {
+                let range = NSRange(out.startIndex..., in: out)
+                out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: token)
+            }
+            if let regex = ipAddressRegex {
+                let matches = regex.matches(in: out, range: NSRange(out.startIndex..., in: out))
+                for match in matches.reversed() {
+                    guard let range = Range(match.range, in: out) else { continue }
+                    let raw = String(out[range])
+                    if raw.contains(":") {
+                        guard let cand = peelIPv6Candidate(raw) else { continue }
+                        if !isSafeIPv6(cand.body) {
+                            out.replaceSubrange(range, with: cand.lead + token + cand.trail)
+                        }
+                    } else if !isSafeIPv4(raw) {
+                        out.replaceSubrange(range, with: token)
+                    }
+                }
+            }
+            return out
+        }
+
         static func scrub(_ text: String, secrets: [String]) -> String {
             var out = text
             for secret in secrets {
-                out = out.replacingOccurrences(of: secret, with: token)
+                // Match MAC/IPv6 secrets case-insensitively so casing differences
+                // (e.g. AA:BB:... vs aa:bb:...) never leak; keep case-sensitive
+                // matching for arbitrary text secrets to avoid mangling prose.
+                let options: String.CompareOptions = secret.contains(":") ? [.caseInsensitive] : []
+                out = out.replacingOccurrences(of: secret, with: token, options: options)
             }
-            return out
+            return sweepDefenseInDepth(out)
         }
     }
 
@@ -246,10 +339,10 @@ enum SupportSummaryFormatter {
             )
         } else if let rssi {
             let weakCutoff = HopAttributionResolver.weakWifiSignalDBm
+            let rating = rssi >= -55 ? "Excellent" : (rssi >= -68 ? "Good" : "Fair")
+            let snrPart = snr.map { ", SNR \($0) dB" } ?? ""
             if rssi >= weakCutoff && attribution.wifiHealth == .healthy {
                 wifiSignalSolid = true
-                let rating = rssi >= -55 ? "Excellent" : (rssi >= -68 ? "Good" : "Fair")
-                let snrPart = snr.map { ", SNR \($0) dB" } ?? ""
                 bullets.append(
                     "Wi-Fi Signal / Distance Ruled Out: Wireless signal between this computer and the access point is \(rating) (\(rssi) dBm\(snrPart), well above the \(weakCutoff) dBm minimum threshold). Sitting closer to the router will not fix this because signal strength is already solid."
                 )
@@ -258,9 +351,13 @@ enum SupportSummaryFormatter {
                 bullets.append(
                     "Wi-Fi Radio Channel Congested: Signal strength is \(rssi) dBm, but the access point's wireless channel is crowded by neighboring networks (an access point configuration issue, not the laptop)."
                 )
+            } else if rssi >= weakCutoff {
+                wifiSignalSolid = false
+                bullets.append(
+                    "Local Wi-Fi Link Issue: Wireless signal strength is \(rating) (\(rssi) dBm\(snrPart), above the \(weakCutoff) dBm threshold), but diagnostics indicate \(attribution.headline.lowercased())."
+                )
             } else {
                 wifiSignalSolid = false
-                let snrPart = snr.map { ", SNR \($0) dB" } ?? ""
                 bullets.append(
                     "Room Wi-Fi Coverage Issue: Wireless signal in this location is Weak (\(rssi) dBm\(snrPart), below the \(weakCutoff) dBm threshold needed for a stable connection). The access point is too far from this area or blocked by walls/floors."
                 )

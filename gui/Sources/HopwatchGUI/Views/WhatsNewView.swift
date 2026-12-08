@@ -360,7 +360,8 @@ struct WhatsNewView: View {
     }
 
     private func fetchRemoteReleaseNotes() async {
-        let tag = content.cleanVersion.isEmpty ? "latest" : "tags/v\(content.cleanVersion)"
+        let requestedVersion = content.cleanVersion
+        let tag = requestedVersion.isEmpty ? "latest" : "tags/v\(requestedVersion)"
         guard let url = URL(string: "https://api.github.com/repos/godigi/hopwatch/releases/\(tag)") else { return }
 
         var req = URLRequest(url: url)
@@ -375,11 +376,13 @@ struct WhatsNewView: View {
             return
         }
 
-        Defaults.setReleaseNotes(body, for: content.cleanVersion)
+        let cacheVersion = requestedVersion.isEmpty ? release.cleanVersion : requestedVersion
+        Defaults.setReleaseNotes(body, for: cacheVersion)
+        guard content.cleanVersion == requestedVersion else { return }
         let pubDate = release.publishedAt.flatMap { String($0.prefix(10)) }
         let updated = WhatsNewContent.parse(
             releaseNotes: body,
-            version: content.cleanVersion,
+            version: cacheVersion,
             releaseDate: pubDate
         )
         if !updated.features.isEmpty {

@@ -80,6 +80,14 @@ def _is_num(x: object) -> bool:
     return math.isfinite(x)
 
 
+def _clean_text(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    # Scrub tab/pipe/newline delimiters so the TSV-to-pipe handoff in
+    # lib/speedtest.sh can never split or truncate a server name.
+    return " ".join(value.replace("|", " ").replace("\t", " ").splitlines()).strip()
+
+
 def _parse_ookla(
     doc: dict, download: dict, server: dict
 ) -> tuple[str, str, str, str, str]:
@@ -99,7 +107,7 @@ def _parse_ookla(
         f"{up_bw * 8 / 1_000_000:.1f}" if _is_num(up_bw) else "",
         str(latency) if _is_num(latency) else "",
         str(jitter) if _is_num(jitter) else "",
-        name if isinstance(name, str) else "",
+        _clean_text(name),
     )
 
 
@@ -116,7 +124,7 @@ def _parse_cli(
         f"{upload / 1_000_000:.1f}" if _is_num(upload) else "",
         str(ping) if _is_num(ping) else "",
         "",  # speedtest-cli's JSON has no jitter field.
-        host if isinstance(host, str) else "",
+        _clean_text(host),
     )
 
 

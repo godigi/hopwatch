@@ -29,6 +29,9 @@ final class HistoryStore {
     /// a wrong automatic merge silently corrupts a chart while a missing
     /// one is visible and fixable.
     private(set) var manualMerges: [String: String] = Defaults.networkMerges
+    /// Networks the user has marked as their own (router they control), mirrored
+    /// from `Defaults.networkOwned` so SwiftUI views observe ownership toggles.
+    private(set) var ownedNetworks: Set<String> = Defaults.networkOwned
 
     /// One-time rewrite of keys recorded before the group-id join landed.
     /// Renames and arrival entries were keyed by the raw sample id
@@ -48,7 +51,16 @@ final class HistoryStore {
     private static func migrateRawKeys(_ dict: [String: String]) -> [String: String] {
         var out = dict
         for (key, value) in dict {
-            if key.hasPrefix("gw:") || key.contains(":gw=") || NetworkIdentity.isPrivateOrLocalGateway(key) {
+            let canonical = NetworkIdentity.canonical(key)
+            // Only drop bare private/local gateway keys (which cannot uniquely
+            // identify a network across locations). Composite keys like
+            // `wifi:mac=AA:BB:...,gw=192.168.1.1` canonicalise to `mac:...`
+            // and must migrate rather than be deleted.
+            if let canonical, canonical.hasPrefix("gw:") && NetworkIdentity.isPrivateOrLocalGateway(canonical) {
+                out.removeValue(forKey: key)
+                continue
+            }
+            if canonical == nil && (key.hasPrefix("gw:") || key.contains(":gw=")) {
                 out.removeValue(forKey: key)
                 continue
             }
@@ -59,7 +71,7 @@ final class HistoryStore {
                     continue
                 }
             }
-            guard let canonical = NetworkIdentity.canonical(key), canonical != key else { continue }
+            guard let canonical, canonical != key else { continue }
             if out[canonical] == nil { out[canonical] = value }
             out.removeValue(forKey: key)
         }
@@ -143,16 +155,17 @@ final class HistoryStore {
             if let fingerprint,
                let cachedData = StoreDiskCache.readHistory(in: cacheDirectory, expectedFingerprint: fingerprint),
                let cachedDoc = try? JSONDecoder().decode(HistoryDocument.self, from: cachedData) {
+                guard generation > publishedGeneration else { return }
                 loaded = cachedDoc
             } else {
                 let fresh = try await NetdiagRunner.historyRaw()
+                guard generation > publishedGeneration else { return }
                 loaded = fresh.document
-                if let fingerprint {
+                if let fingerprint, generation == loadGeneration {
                     StoreDiskCache.writeHistory(fresh.data, fingerprint: fingerprint, in: cacheDirectory)
                 }
             }
 
-            guard generation > publishedGeneration else { return }
             publishedGeneration = generation
             document = loaded
             lastError = nil
@@ -221,14 +234,22 @@ final class HistoryStore {
         return result
     }
 
-    func rename(_ networkID: String, to name: String) {
+    /// True when `networkID` resolves to a stable identity (MAC, SSID, or public gateway)
+    /// that can safely carry a custom user rename without colliding across unrelated routers.
+    func canRename(_ networkID: String) -> Bool {
         if networkID.hasPrefix("gw:") || NetworkIdentity.isPrivateOrLocalGateway(networkID) {
-            return
+            return false
         }
         let key = canonicalID(networkID)
         if key.hasPrefix("gw:") || NetworkIdentity.isPrivateOrLocalGateway(key) {
-            return
+            return false
         }
+        return true
+    }
+
+    func rename(_ networkID: String, to name: String) {
+        guard canRename(networkID) else { return }
+        let key = canonicalID(networkID)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { customNames.removeValue(forKey: key) } else { customNames[key] = trimmed }
         Defaults.networkNames = customNames
@@ -267,11 +288,22 @@ final class HistoryStore {
             let mode = run.runMode ?? "check"
             let sev = run.severity
             let gwRTT = run.metrics["gateway_rtt_ms"].map { String(format: "%.1f", $0) } ?? ""
-            let inetRTT = run.metrics["inet_rtt_ms"].map { String(format: "%.1f", $0) } ?? ""
-            let loss = run.metrics["loss_pct"].map { String(format: "%.1f", $0) } ?? ""
+            let inetRTT = (run.metrics["inet_rtt_ms"] ?? run.metrics["internet_rtt_ms"]).map { String(format: "%.1f", $0) } ?? ""
+            let effectiveLossValue: Double? = {
+                if let direct = run.metrics["loss_pct"] { return direct }
+                let inet = run.metrics["inet_loss_pct"]
+                let gw = run.metrics["gateway_loss_pct"]
+                switch (inet, gw) {
+                case let (i?, g?): return max(i, g)
+                case let (i?, nil): return i
+                case let (nil, g?): return g
+                case (nil, nil): return nil
+                }
+            }()
+            let loss = effectiveLossValue.map { String(format: "%.1f", $0) } ?? ""
             let jit = run.metrics["gateway_jitter_ms"].map { String(format: "%.1f", $0) } ?? ""
-            let down = run.metrics["speed_down_mbps"].map { String(format: "%.1f", $0) } ?? ""
-            let up = run.metrics["speed_up_mbps"].map { String(format: "%.1f", $0) } ?? ""
+            let down = (run.metrics["speed_down_mbps"] ?? run.metrics["speedtest.down_mbps"]).map { String(format: "%.1f", $0) } ?? ""
+            let up = (run.metrics["speed_up_mbps"] ?? run.metrics["speedtest.up_mbps"]).map { String(format: "%.1f", $0) } ?? ""
             let rulesStr = run.rules.joined(separator: "; ")
             let cause = run.rootCause ?? ""
             let escapedNet = csvField(netName)
@@ -289,20 +321,24 @@ final class HistoryStore {
     func isOwned(networkID: String?) -> Bool {
         guard let networkID, !networkID.isEmpty else { return false }
         let key = canonicalID(networkID)
-        return Defaults.networkOwned.contains(key)
-            || Defaults.networkOwned.contains(networkID)
-            || (NetworkIdentity.canonical(networkID).map { Defaults.networkOwned.contains($0) } ?? false)
+        return ownedNetworks.contains(key)
+            || ownedNetworks.contains(networkID)
+            || (NetworkIdentity.canonical(networkID).map { ownedNetworks.contains($0) } ?? false)
     }
 
     func setOwned(_ owned: Bool, for networkID: String) {
         let key = canonicalID(networkID)
-        var set = Defaults.networkOwned
+        var set = ownedNetworks
         if owned {
             set.insert(key)
         } else {
             set.remove(key)
             set.remove(networkID)
+            if let canonical = NetworkIdentity.canonical(networkID) {
+                set.remove(canonical)
+            }
         }
+        ownedNetworks = set
         Defaults.networkOwned = set
     }
 
@@ -421,7 +457,13 @@ final class HistoryStore {
     /// merge walks the document's network groups, not its runs.
     private var mergedNetworksUnsorted: [HistoryDocument.Network] {
         var byID: [String: HistoryDocument.Network] = [:]
-        for net in document.networks {
+        // Process canonical destination networks first so the destination's
+        // metadata (label, stats, judged summary) wins regardless of the order
+        // networks appear in `document.networks`, and `bridgedFrom` records
+        // merged source IDs rather than the destination ID.
+        let canonicalFirst = document.networks.filter { $0.id == canonicalID($0.id) }
+            + document.networks.filter { $0.id != canonicalID($0.id) }
+        for net in canonicalFirst {
             let key = canonicalID(net.id)
             if var existing = byID[key] {
                 existing.runCount += net.runCount
@@ -440,7 +482,9 @@ final class HistoryStore {
                 // not establish. Mark the result synthesized for the same
                 // reason the bridge heuristic does.
                 existing.synthesized = true
-                existing.bridgedFrom.append(net.id)
+                if net.id != key && !existing.bridgedFrom.contains(net.id) {
+                    existing.bridgedFrom.append(net.id)
+                }
                 existing.gateways = Array(Set(existing.gateways + net.gateways)).sorted()
                 existing.isps = Array(Set(existing.isps + net.isps)).sorted()
                 existing.ssids = Array(Set(existing.ssids + net.ssids)).sorted()
@@ -452,6 +496,12 @@ final class HistoryStore {
             } else {
                 var copy = net
                 copy.id = key
+                if net.id != key {
+                    copy.synthesized = true
+                    if !copy.bridgedFrom.contains(net.id) {
+                        copy.bridgedFrom.append(net.id)
+                    }
+                }
                 byID[key] = copy
             }
         }

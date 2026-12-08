@@ -588,9 +588,23 @@ enum VisualAuditMode {
             ]
         }
 
-        // 04. Explicit user full check: shows Running full check hero while still keeping live metrics/heartbeat visible
-        coordinator.adoptGalleryScanState(isScanning: true, depth: .full, currentStep: "speedtest", alertTriggered: false)
-        capture(id: "04-user-full-check", title: "User full check preserves prior live metrics under Checking hero") {
+        // 04. Explicit user full check: shows unified top progress hero while keeping live metrics/heartbeat visible
+        let fullAuditPlan = [
+            "iface", "vpn", "wifi", "gateway", "arp", "netid", "dhcp",
+            "public", "dns", "ipv6", "tcp_reach", "wifi_scan", "parallel_batch",
+            "internet_ping", "bufferbloat", "mtu", "traceroute", "nat", "mtr",
+            "watchdog", "availability", "speedtest"
+        ]
+        coordinator.adoptGalleryScanState(
+            isScanning: true,
+            depth: .full,
+            currentStep: "speedtest",
+            alertTriggered: false,
+            completedSteps: Array(fullAuditPlan.dropLast()),
+            planPhases: fullAuditPlan,
+            speed: .init(stage: "download", progress: 0.55, mbps: 248.4)
+        )
+        capture(id: "04-user-full-check", title: "User full check shows unified top progress card & preserves live metrics", alsoHome: true) {
             let s = coordinator.currentStage(monitoringEnabled: true)
             let p = StageResolver.statusPill(for: s)
             return [
@@ -627,6 +641,43 @@ enum VisualAuditMode {
                 ("cooldown blocks looping repeat scan", !coordinator.canStartAlertTriggeredScanForTesting),
             ]
         }
+
+        // 05b. New-network arrival check (mid-route): unified top progress card on a brand-new network
+        //      while preserving settled live readings, heartbeat trace, and suitability below.
+        var s05b = makeSample(seq: 50, gwRtt: 4.0, gwLoss: 0.0, gwJitter: 1.0, inetRtt: 24.0, inetLoss: 0.0, inetJitter: 2.1, rssi: -58)
+        s05b.network = .init(id: "wifi:ssid=DENDRO HOTEL", label: "DENDRO HOTEL", groupId: "ssid:DENDRO HOTEL")
+        s05b.link.ssid = "DENDRO HOTEL"
+        feed(s05b, beats: smoothBeats(base: 24.0, jitter: 2.5))
+        coordinator.setLiveSSIDForTesting("DENDRO HOTEL")
+        coordinator.monitor.pause(reason: HopwatchCoordinator.scanPauseReason)
+        coordinator.adoptGalleryScanState(
+            isScanning: true,
+            depth: .full,
+            currentStep: "traceroute",
+            alertTriggered: false,
+            isArrival: true,
+            networkID: "ssid:DENDRO HOTEL",
+            completedSteps: [
+                "iface", "vpn", "wifi", "gateway", "arp", "netid", "dhcp",
+                "public", "dns", "ipv6", "tcp_reach", "wifi_scan", "parallel_batch",
+                "internet_ping", "bufferbloat", "mtu"
+            ],
+            planPhases: fullAuditPlan
+        )
+        capture(id: "05b-arrival-new-network", title: "New network arrival check: unified top progress card & preserved live metrics", alsoDark: true, alsoHome: true) {
+            let s = coordinator.currentStage(monitoringEnabled: true)
+            let p = StageResolver.statusPill(for: s)
+            return [
+                ("stage is .arrived", s == .arrived),
+                ("pill is Checking (blue)", p.text == "Checking" && p.tone == .blue),
+                ("liveSample remains preserved during arrival check", coordinator.liveSample?.internet.rttAvgMs == 24.0),
+                ("heartbeat retains beats during arrival check", !coordinator.heartbeat.recentBeats.isEmpty),
+                ("subtitle uses plain English instead of raw traceroute", coordinator.activeScanProgressSubtitle == "Tracing route to the internet…"),
+            ]
+        }
+        coordinator.monitor.resume(reason: HopwatchCoordinator.scanPauseReason)
+        coordinator.adoptGalleryScanState(isScanning: false, depth: nil)
+        coordinator.setLiveSSIDForTesting(simNetworkName)
 
         // 06. Screenshot 3 reproduction: severity=="ok" while 10% packet loss still makes Calls & Gaming unstable
         simNow = simNow.addingTimeInterval(6)
@@ -765,7 +816,7 @@ enum VisualAuditMode {
         )
         coordinator.appSettings.monitoringEnabled = false
         coordinator.monitor.pause(reason: "user")
-        capture(id: "13-paused", title: "Monitoring paused by user", alsoHome: true) {
+        capture(id: "13-paused", title: "Monitoring paused by user", alsoHome: true, extraTabs: [.live]) {
             let s = coordinator.currentStage(monitoringEnabled: false)
             let p = StageResolver.statusPill(for: s)
             let pausedItems = SuitabilityEngine.evaluateAll(.init(monitorSample: coordinator.liveSample, isLinkUp: true, isPaused: true))

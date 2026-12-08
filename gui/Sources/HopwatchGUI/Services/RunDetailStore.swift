@@ -25,7 +25,7 @@ final class RunDetailStore {
     private var cache: [String: RunDetail] = [:]
     /// Least-recently-used first.
     private var order: [String] = []
-    private var inFlight: [String: Task<RunDetail, Error>] = [:]
+    private var inFlight: [String: (token: UUID, task: Task<RunDetail, Error>)] = [:]
     private let capacity = 20
     private let cacheDirectory: URL?
     private let logDirectory: URL
@@ -47,21 +47,29 @@ final class RunDetailStore {
         }
         // A view re-rendering mid-fetch, or a back-then-forward, must not
         // spawn a second bash for a record already on its way.
-        let task = inFlight[id] ?? Task {
-            try await Self.fetchDetail(
-                id: id,
-                cacheDirectory: cacheDirectory,
-                logDirectory: logDirectory
-            )
+        let entry: (token: UUID, task: Task<RunDetail, Error>)
+        if let existing = inFlight[id] {
+            entry = existing
+        } else {
+            let task = Task {
+                try await Self.fetchDetail(
+                    id: id,
+                    cacheDirectory: cacheDirectory,
+                    logDirectory: logDirectory
+                )
+            }
+            entry = (UUID(), task)
+            inFlight[id] = entry
         }
-        inFlight[id] = task
         loadingID = id
         defer {
-            inFlight[id] = nil
-            if loadingID == id { loadingID = nil }
+            if inFlight[id]?.token == entry.token {
+                inFlight[id] = nil
+                if loadingID == id { loadingID = nil }
+            }
         }
         do {
-            let detail = try await task.value
+            let detail = try await entry.task.value
             lastError = nil
             store(detail, for: id)
             return detail

@@ -86,26 +86,36 @@ enum StoreDiskCache {
 
     static func readHistory(in directory: URL?, expectedFingerprint: String) -> Data? {
         guard let directory else { return nil }
-        let metaURL = directory.appendingPathComponent("history-doc.meta", isDirectory: false)
-        let dataURL = directory.appendingPathComponent("history-doc.json", isDirectory: false)
-        guard let stored = try? String(contentsOf: metaURL, encoding: .utf8),
-              stored == expectedFingerprint,
-              let data = try? Data(contentsOf: dataURL),
-              !data.isEmpty else {
+        // Single-file envelope stores "<fingerprint>\n<json>" atomically so
+        // concurrent writers can never pair a stale JSON payload with a newer
+        // fingerprint.
+        let envelopeURL = directory.appendingPathComponent("history-doc.cache", isDirectory: false)
+        guard let raw = try? Data(contentsOf: envelopeURL),
+              let newlineIndex = raw.firstIndex(of: 0x0A) else {
             return nil
         }
-        return data
+        let headerData = raw[raw.startIndex..<newlineIndex]
+        guard let stored = String(data: headerData, encoding: .utf8),
+              stored == expectedFingerprint else {
+            return nil
+        }
+        let payloadStart = raw.index(after: newlineIndex)
+        guard payloadStart < raw.endIndex else { return nil }
+        return Data(raw[payloadStart..<raw.endIndex])
     }
 
     static func writeHistory(_ data: Data, fingerprint: String, in directory: URL?) {
-        guard let directory, !data.isEmpty else { return }
+        guard let directory, !data.isEmpty, !fingerprint.contains("\n") else { return }
         let fm = FileManager.default
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        let dataURL = directory.appendingPathComponent("history-doc.json", isDirectory: false)
-        let metaURL = directory.appendingPathComponent("history-doc.meta", isDirectory: false)
+        let envelopeURL = directory.appendingPathComponent("history-doc.cache", isDirectory: false)
+        var envelope = Data()
+        envelope.reserveCapacity(fingerprint.utf8.count + 1 + data.count)
+        envelope.append(contentsOf: fingerprint.utf8)
+        envelope.append(0x0A)
+        envelope.append(data)
         do {
-            try data.write(to: dataURL, options: .atomic)
-            try fingerprint.write(to: metaURL, atomically: true, encoding: .utf8)
+            try envelope.write(to: envelopeURL, options: .atomic)
         } catch {
             log.debug("failed to persist history disk cache: \(error.localizedDescription, privacy: .public)")
         }

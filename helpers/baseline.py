@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import sys
@@ -154,7 +155,9 @@ def load_jsonl(p: Path) -> list[dict]:
             if not line:
                 continue
             try:
-                out.append(json.loads(line))
+                rec = json.loads(line)
+                if isinstance(rec, dict):
+                    out.append(rec)
             except json.JSONDecodeError:
                 pass
     return out
@@ -190,13 +193,25 @@ def evaluate(current: dict, history: list[dict],
 
         if kind == "change":
             counts: dict[Any, int] = {}
+            valid_count = 0
             for v in hist_clean:
+                if not isinstance(v, (str, int, float, bool)):
+                    continue
                 counts[v] = counts.get(v, 0) + 1
+                valid_count += 1
+            if not counts:
+                continue
             majority = max(counts.items(), key=lambda kv: kv[1])
-            if majority[1] >= max(min_runs, len(hist_clean) // 2) and cur != majority[0]:
+            # Require a strict majority (more than half) as well as min_runs so
+            # even ties on dual-ISP or fluctuating links never fire false BL-1.
+            if (majority[1] >= min_runs
+                    and majority[1] * 2 > valid_count
+                    and cur != majority[0]):
                 if path == "mtu.effective":
                     # Packet size increasing is an improvement, never BL-1.
-                    if (not isinstance(cur, (int, float))
+                    if (isinstance(cur, bool)
+                            or isinstance(majority[0], bool)
+                            or not isinstance(cur, (int, float))
                             or not isinstance(majority[0], (int, float))
                             or cur >= majority[0]):
                         continue
@@ -206,13 +221,20 @@ def evaluate(current: dict, history: list[dict],
                 })
             continue
 
-        nums = [float(v) for v in hist_clean if isinstance(v, (int, float))]
+        nums = [
+            float(v) for v in hist_clean
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+        ]
         if len(nums) < min_runs:
             continue
         med = statistics.median(nums)
+        if isinstance(cur, bool):
+            continue
         try:
             cur_f = float(cur)
         except (TypeError, ValueError):
+            continue
+        if not math.isfinite(cur_f):
             continue
 
         if kind == "spike" and factor is not None and med > 0 and cur_f >= med * factor:
@@ -301,6 +323,9 @@ def main() -> None:
     except (FileNotFoundError, json.JSONDecodeError) as e:
         print(json.dumps({"error": f"cannot read current: {e}"}), file=sys.stderr)
         sys.exit(1)
+    if not isinstance(current, dict):
+        print(json.dumps({"error": "current record must be a JSON object"}), file=sys.stderr)
+        sys.exit(1)
 
     history_all = load_jsonl(args.history)
 
@@ -319,7 +344,7 @@ def main() -> None:
         same_network = []
     skipped = len(history_all) - len(same_network)
 
-    history = same_network[-window_runs:] if same_network else []
+    history = same_network[-window_runs:] if (same_network and window_runs > 0) else []
 
     regressions = (evaluate(current, history, speed_drop_factor, speed_confirm_runs,
                             floors, factors, min_runs)

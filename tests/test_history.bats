@@ -1048,3 +1048,23 @@ assert d['networks'][0]['run_count'] == 4
   run hget comparison.metrics.mtu_effective.verdict --show "$newest"
   [ "$output" = '"worst"' ]
 }
+
+@test "--show keeps ntp_drift_s percentile aligned with worst magnitude verdict" {
+  accuracy_records 10 '{"ntp":{"drift_seconds":0.5}}'
+  accuracy_records 1 '{"ntp":{"drift_seconds":-120}}'
+  local newest
+  newest="$(hist | get runs.-1.id | python3 -c 'import json,sys; print(json.load(sys.stdin))')"
+  run hget comparison.metrics.ntp_drift_s.percentile --show "$newest"
+  [ "$status" -eq 0 ]
+  [ "$output" -ge 90 ] || { echo "expected worst-tail percentile >= 90, got $output"; return 1; }
+}
+
+@test "--speed-only runs never produce nonsensical 'across 0 checks' summary" {
+  local i
+  for i in $(seq -w 1 10); do
+    rec "$LIVE" "2026-01-${i}T00:00:00Z" '"run_mode":"speed-only","network":{"id":"wifi:mac=aa:bb:cc:dd:ee:ff"},"gateway":{"loss_pct":0.0},"wifi":{"rssi":-55}'
+  done
+  run hget networks.0.judged.summary
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"0 checks"* ]] || { echo "summary still says 0 checks: $output"; return 1; }
+}

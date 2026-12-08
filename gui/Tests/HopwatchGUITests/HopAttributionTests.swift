@@ -413,4 +413,20 @@ import Testing
         #expect(HopAttributionResolver.isRouterRule("G2", catalog: nil))
         #expect(!HopAttributionResolver.isRouterRule("BR-1", catalog: nil))
     }
+
+    @Test func doubleNatRuleDoesNotBlameRouter() {
+        let result = HopAttributionResolver.resolve(
+            rules: ["NAT-1"],
+            isWifi: true,
+            wifiRSSI: -50,
+            gatewayRTT: 1.5,
+            gatewayLoss: 0.0,
+            inetRTT: 14.0,
+            inetLoss: 0.0
+        )
+        #expect(result.culprit == .none)
+        #expect(result.routerHealth == .healthy)
+        #expect(result.wifiHealth == .healthy)
+        #expect(result.ispHealth == .healthy)
+    }
 }

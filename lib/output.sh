@@ -380,32 +380,42 @@ history_archive_path() {
 # between the two duplicates records rather than dropping them, and
 # helpers/history.py dedupes on timestamp precisely so that the safe
 # failure is also the harmless one.
-prune_history() {
-  local file="$1" keep="$2" pid
-  local lock="${file}.lock"
-  # Appends happen before pruning, and launchd/manual runs can overlap. A
-  # directory is an atomic lock on macOS; without it two pruners can each
-  # archive the same head and then race their tail into the live store.
-  if ! mkdir "$lock" 2>/dev/null; then
+_history_lock_acquire() {
+  local lock="${1}.lock" pid attempt
+  local max_attempts="${2:-50}"
+  for ((attempt = 0; attempt < max_attempts; attempt++)); do
+    if mkdir "$lock" 2>/dev/null; then
+      printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
+      return 0
+    fi
     # Recover a lock left by a killed process, but never disturb a live one.
     if [ -r "$lock/pid" ]; then
       pid="$(cat "$lock/pid" 2>/dev/null || true)"
       if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
         rm -f "$lock/pid" 2>/dev/null || true
         rmdir "$lock" 2>/dev/null || true
-        mkdir "$lock" 2>/dev/null || return 0
-      else
-        return 0
+        continue
       fi
-    else
-      return 0
     fi
-  fi
-  printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
-  _prune_history_locked "$file" "$keep"
-  local rc=$?
+    [ $((attempt + 1)) -lt "$max_attempts" ] && sleep 0.05
+  done
+  return 1
+}
+
+_history_lock_release() {
+  local lock="${1}.lock"
   rm -f "$lock/pid" 2>/dev/null || true
   rmdir "$lock" 2>/dev/null || true
+}
+
+prune_history() {
+  local file="$1" keep="$2"
+  # Appends and pruning share one directory lock so a concurrent pruner can
+  # never archive the same head twice or overwrite a concurrent append via mv.
+  _history_lock_acquire "$file" 1 || return 0
+  _prune_history_locked "$file" "$keep"
+  local rc=$?
+  _history_lock_release "$file"
   return "$rc"
 }
 
@@ -581,12 +591,43 @@ for r in d.get('regressions', []):
         print(f'{label} changed to {cur_s} — it was {med_s}')
 " 2>/dev/null || true)"
       if [ -n "$baseline_lines" ]; then
+        local _had_non_info=0 _di
+        for _di in "${!DIAG_SEV[@]}"; do
+          if [ "${DIAG_SEV[$_di]}" = "critical" ] || [ "${DIAG_SEV[$_di]}" = "warn" ]; then
+            _had_non_info=1
+            break
+          fi
+        done
         while IFS= read -r reg; do
           [ -z "$reg" ] && continue
           add_diag warn BL-1 "Something changed since your last runs: $reg"
           DIAGNOSIS_LINES+="warn|BL-1|Something changed since your last runs: $reg"$'\n'
           warn "Something changed since your last runs: $reg"
         done <<<"$baseline_lines"
+        # Escalate an info-level TR-1 to warn now that BL-1 has fired, since
+        # BL-1 is added here after diagnosis_run already finished.
+        for _di in "${!DIAG_RULE[@]}"; do
+          if [ "${DIAG_RULE[$_di]}" = "TR-1" ] && [ "${DIAG_SEV[$_di]}" = "info" ]; then
+            local _tr_who="" _tr_warn_msg
+            [ -n "${TRAFFIC_TOP_NAME:-}" ] && _tr_who=" — mostly ${TRAFFIC_TOP_NAME}"
+            _tr_warn_msg="Your Mac was already using $(traffic_busier_direction) of this connection while the check ran${_tr_who}. That matters for the findings above: a slow or laggy result measured against your own traffic is measuring what was left over, not what the line can do. Stop or pause that transfer and re-run before concluding anything about your router or your ISP."
+            DIAG_SEV[_di]="warn"
+            DIAG[_di]="$_tr_warn_msg"
+            local _new_lines="" _line
+            while IFS= read -r _line; do
+              [ -z "$_line" ] && continue
+              case "$_line" in
+                "info|TR-1|"*) _new_lines+="warn|TR-1|${_tr_warn_msg}"$'\n' ;;
+                *) _new_lines+="${_line}"$'\n' ;;
+              esac
+            done <<<"$DIAGNOSIS_LINES"
+            DIAGNOSIS_LINES="$_new_lines"
+            break
+          fi
+        done
+        # If the previous root cause came only from an info rule, recompute so
+        # warn-severity BL-1 outranks it.
+        [ "$_had_non_info" -eq 0 ] && MOST_LIKELY_ROOT_CAUSE=""
         # Rebuild JSON now that DIAGNOSIS_LINES has the regressions.
         build_json_private > "$json_tmp"
       fi
@@ -625,6 +666,10 @@ for r in d.get('regressions', []):
     # would an unset var, so it still renders as `"run_id": null`, per the
     # every-key-present convention the rest of this JSON follows. The
     # overall `|| true` keeps an append failure from ever killing the run.
+    local _hist_locked=0
+    if _history_lock_acquire "$LOG_DIR/baseline.jsonl" 50; then
+      _hist_locked=1
+    fi
     run_id_val="$(python3 -c '
 import json, sys
 
@@ -638,7 +683,10 @@ with open(store_path, "a") as f:
     f.write(json.dumps(rec) + "\n")
 print(rid)
 ' "$json_tmp" "$LOG_DIR/baseline.jsonl" "$HELPERS_DIR" 2>/dev/null || true)"
-    prune_history "$LOG_DIR/baseline.jsonl" "$NETDIAG_KEEP_HISTORY"
+    if [ "$_hist_locked" -eq 1 ]; then
+      _prune_history_locked "$LOG_DIR/baseline.jsonl" "$NETDIAG_KEEP_HISTORY"
+      _history_lock_release "$LOG_DIR/baseline.jsonl"
+    fi
   fi
   # Prune logs regardless of the baseline flags — a --no-baseline run still
   # wrote a log file, and the watcher is the thing that accumulates them.

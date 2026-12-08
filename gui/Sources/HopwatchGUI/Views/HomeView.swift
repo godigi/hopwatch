@@ -37,7 +37,7 @@ struct HomeView: View {
                 DashboardHeadingView(
                     networkName: currentNetworkName,
                     isWiFi: isConnectedToWiFi,
-                    isScanning: coordinator.isScanning,
+                    isScanning: coordinator.isScanning && !coordinator.isBackgroundInvestigating,
                     isLinkDown: linkDown,
                     onRunFullCheck: { coordinator.runFullCheck() },
                     onCancelScan: { coordinator.cancelScan() },
@@ -67,23 +67,20 @@ struct HomeView: View {
                 // Location Banner (if location permissions are restricted on Wi-Fi)
                 locationWarningBanner
 
-                // Arrival Card (for newly joined networks or captive portals)
-                ArrivalCard(
-                    state: coordinator.arrivalState,
-                    network: arrivalNetworkName,
-                    progress: coordinator.isScanning ? coordinator.progress : nil,
-                    intent: coordinator.arrivalIntent,
-                    onRunFullCheck: { coordinator.runDeclinedFullCheck() },
-                    isCaptivePortal: isCaptivePortal
-                )
-
-                // Scan in flight progress
-                if coordinator.isScanning && !coordinator.isSpeedTestOnly,
-                   ArrivalCopy.forState(coordinator.arrivalState,
-                                        network: arrivalNetworkName,
-                                        intent: coordinator.arrivalIntent) == nil {
-                    ScanProgressView(progress: coordinator.progress)
-                    Divider()
+                // Arrival Card (shown when a new network was declined or needs
+                // manual start — suppressed during active arrival checks where
+                // DashboardCheckProgressHeroView owns progress, and suppressed
+                // when the status hero already renders the Captive Portal CTA).
+                if !(coordinator.isScanning && coordinator.isArrivalCheck) && !isCaptivePortal {
+                    ArrivalCard(
+                        state: coordinator.arrivalState,
+                        network: arrivalNetworkName,
+                        progress: nil,
+                        intent: coordinator.arrivalIntent,
+                        onRunFullCheck: { coordinator.runDeclinedFullCheck() },
+                        isCaptivePortal: false,
+                        onOpenLoginPage: { coordinator.openPortalPage() }
+                    )
                 }
 
                 // Error banner if last check failed
@@ -139,7 +136,7 @@ struct HomeView: View {
                     internetLoadedDelta: currentRunResult?.snapshot.bufferbloat.inetDeltaMs.map { String(format: "+%.0f ms", $0) },
                     bandChannelText: bandChannelText,
                     vpnActive: vpnActive,
-                    vpnKnown: !isMonitoringPaused && !coordinator.latestSampleIsStale && (coordinator.liveSample != nil || currentRunResult != nil),
+                    vpnKnown: !isMonitoringPaused && !coordinator.latestSampleIsStale && (coordinator.liveSample != nil || coordinator.freshNetworkRunSnapshot != nil),
                     vpnUnknownText: vpnUnknownText,
                     vpnProvider: vpnProviderName,
                     publicIP: publicIPString,
@@ -154,7 +151,8 @@ struct HomeView: View {
                     isWiFi: isConnectedToWiFi,
                     macStatusGood: routeWarning.macStatusGood,
                     isWifiLaggy: routeWarning.isWifiLaggy,
-                    linkDown: linkDown
+                    linkDown: linkDown,
+                    cadenceText: routeCadenceText
                 )
 
                 // 6. Main 2-Column Dashboard Grid (Ping Chart, Findings & Recent Activity vs Graded Check Details)
@@ -424,19 +422,41 @@ struct HomeView: View {
             )
         case .watching(let sev):
             let isCritical = sev == .critical
-            DashboardStatusHeroView(
-                iconName: isCritical ? "exclamationmark.triangle.fill" : "exclamationmark.triangle",
-                iconTint: isCritical ? Theme.ColorToken.red : Theme.ColorToken.amber,
-                iconBackground: isCritical ? Theme.ColorToken.redWash : Theme.ColorToken.amberWash,
-                headline: isCritical ? "Connection is unstable" : "Connection needs attention",
-                subtitle: coordinator.headline.isEmpty
-                    ? "Replies are being lost from your router or internet. Calls may cut out."
-                    : coordinator.headline,
-                statusPillText: isCritical ? "Connection unstable" : "Needs attention",
-                statusPillTint: isCritical ? Theme.ColorToken.red : Theme.ColorToken.amber,
-                statusPillBackground: isCritical ? Theme.ColorToken.redWash : Theme.ColorToken.amberWash,
-                detectedTime: "Monitoring"
-            )
+            if isCaptivePortal {
+                let portalSubtitle: String = {
+                    var text = "This network requires you to sign in before you can access the internet."
+                    if coordinator.hasCustomDNS {
+                        text += "\nCustom DNS is configured; if the portal doesn't open, your custom DNS may be blocking it."
+                    }
+                    return text
+                }()
+                DashboardStatusHeroView(
+                    iconName: "lock.shield",
+                    iconTint: Theme.ColorToken.amber,
+                    iconBackground: Theme.ColorToken.amberWash,
+                    headline: coordinator.wifiDisplayName.map { "Sign in to \($0)" } ?? "Sign in to Wi-Fi network",
+                    subtitle: portalSubtitle,
+                    statusPillText: "Sign-in required",
+                    statusPillTint: Theme.ColorToken.amber,
+                    statusPillBackground: Theme.ColorToken.amberWash,
+                    actionTitle: "Open Sign-In Page",
+                    onAction: { coordinator.openPortalPage() }
+                )
+            } else {
+                DashboardStatusHeroView(
+                    iconName: isCritical ? "exclamationmark.triangle.fill" : "exclamationmark.triangle",
+                    iconTint: isCritical ? Theme.ColorToken.red : Theme.ColorToken.amber,
+                    iconBackground: isCritical ? Theme.ColorToken.redWash : Theme.ColorToken.amberWash,
+                    headline: isCritical ? "Connection is unstable" : "Connection needs attention",
+                    subtitle: coordinator.headline.isEmpty
+                        ? "Replies are being lost from your router or internet. Calls may cut out."
+                        : coordinator.headline,
+                    statusPillText: isCritical ? "Connection unstable" : "Needs attention",
+                    statusPillTint: isCritical ? Theme.ColorToken.red : Theme.ColorToken.amber,
+                    statusPillBackground: isCritical ? Theme.ColorToken.redWash : Theme.ColorToken.amberWash,
+                    detectedTime: "Monitoring"
+                )
+            }
         case .alerted(let alert):
             let isCritical = alert.severityRank >= 3
             let isCaptive = isCaptivePortalAlert(alert)
@@ -474,20 +494,30 @@ struct HomeView: View {
                 } : nil)
             )
         case .testing:
-            DashboardStatusHeroView(
-                iconName: "circle.dashed",
-                iconTint: Theme.ColorToken.blue,
-                iconBackground: Theme.ColorToken.blueWash,
-                headline: "Running diagnostic check…",
-                subtitle: coordinator.activeScanProgressSubtitle ?? "Pinging route and checking services…"
+            DashboardCheckProgressHeroView(
+                headline: coordinator.isSpeedTestOnly ? "Running speed test" : "Running full check",
+                eyebrow: coordinator.isSpeedTestOnly ? "Speed test" : "Diagnostic check",
+                snapshot: ScanProgressSummary.snapshot(
+                    from: coordinator.progress,
+                    isWiFi: isConnectedToWiFi,
+                    isSpeedTestOnly: coordinator.isSpeedTestOnly
+                ),
+                progress: coordinator.progress,
+                showPhaseDetailsToggle: !coordinator.isSpeedTestOnly,
+                onCancel: { coordinator.cancelScan() }
             )
         case .arrived:
-            DashboardStatusHeroView(
-                iconName: "circle.dashed",
-                iconTint: Theme.ColorToken.blue,
-                iconBackground: Theme.ColorToken.blueWash,
-                headline: coordinator.wifiDisplayName.map { "Checking new network: \($0)" } ?? "Checking new network",
-                subtitle: coordinator.activeScanProgressSubtitle ?? "Pinging route and checking services…"
+            DashboardCheckProgressHeroView(
+                headline: coordinator.wifiDisplayName ?? "Checking new network",
+                eyebrow: coordinator.wifiDisplayName != nil ? "New network check" : nil,
+                snapshot: ScanProgressSummary.snapshot(
+                    from: coordinator.progress,
+                    isWiFi: isConnectedToWiFi,
+                    isSpeedTestOnly: false
+                ),
+                progress: coordinator.progress,
+                showPhaseDetailsToggle: true,
+                onCancel: { coordinator.cancelScan() }
             )
         case .notReporting:
             // The monitor's process is up and its last line is old (a hung
@@ -501,23 +531,47 @@ struct HomeView: View {
                 statusPillText: "Not reporting",
                 statusPillTint: Theme.ColorToken.amber,
                 statusPillBackground: Theme.ColorToken.amberWash,
-                detectedTime: "No recent reading"
+                detectedTime: "No recent reading",
+                actionTitle: "Restart Monitor",
+                onAction: { coordinator.monitor.restart() }
             )
         case .checking:
+            let hasLiveReading = coordinator.liveSample != nil
+            let isNewNetworkSettling = hasLiveReading
+                && coordinator.isSettling
+                && coordinator.arrivalState == .unchecked
+                && Defaults.scanOnNewNetwork
             DashboardStatusHeroView(
                 iconName: "circle.dashed",
                 iconTint: Theme.ColorToken.blue,
                 iconBackground: Theme.ColorToken.blueWash,
-                headline: "Checking connection…",
-                subtitle: "Waiting for a live router and internet reading…"
+                headline: isNewNetworkSettling
+                    ? (coordinator.wifiDisplayName.map { "Connected to \($0)" } ?? "Connected to new network")
+                    : (hasLiveReading && coordinator.isSettling ? "Stabilizing connection…" : "Checking connection…"),
+                subtitle: isNewNetworkSettling
+                    ? "Stabilizing connection before running initial check…"
+                    : (hasLiveReading && coordinator.isSettling
+                       ? (coordinator.wifiDisplayName.map { "Confirming steady readings on \($0)" } ?? "Confirming steady router and internet readings")
+                       : "Waiting for a live router and internet reading…")
             )
         case .paused(let reason):
+            let friendlyReason: String = {
+                guard let reason, !reason.isEmpty, reason.lowercased() != "user" else {
+                    return "Live background checks are paused. Resume monitoring to watch your connection."
+                }
+                return "Monitoring is paused (\(reason))."
+            }()
             DashboardStatusHeroView(
                 iconName: "pause.circle.fill",
                 iconTint: Theme.ColorToken.muted,
                 iconBackground: Theme.ColorToken.neutralWash,
                 headline: "Monitoring is paused",
-                subtitle: reason ?? "Paused from the menu bar."
+                subtitle: friendlyReason,
+                actionTitle: !appSettings.monitoringEnabled ? "Resume Monitoring" : nil,
+                onAction: !appSettings.monitoringEnabled ? {
+                    appSettings.monitoringEnabled = true
+                    coordinator.setMonitoring(enabled: true)
+                } : nil
             )
         case .skewed(let msg):
             DashboardStatusHeroView(
@@ -556,8 +610,47 @@ struct HomeView: View {
 
     // MARK: - Key Vitals Section
 
+    private var reliabilityDisplay: (outages: String, downtime: String, longest: String, summary: String) {
+        let avail = coordinator.liveAvailability
+        if linkDown && avail.outages == 0 {
+            let offlineS = coordinator.liveSample?.link.offline?.downDurationS
+                ?? coordinator.monitor.latest?.link.offline?.downDurationS
+                ?? 0
+            let formatted = AvailabilityEngine.formatSeconds(max(0, offlineS))
+            return (
+                outages: "Offline now",
+                downtime: offlineS > 0 ? formatted : "—",
+                longest: offlineS > 0 ? formatted : "—",
+                summary: "No active network connection"
+            )
+        }
+        return (
+            outages: avail.outageCountText,
+            downtime: avail.totalDowntimeText,
+            longest: avail.longestOutageText,
+            summary: avail.observationSummary
+        )
+    }
+
+    private var routeCadenceText: String {
+        if linkDown { return "Offline · no active link" }
+        if isMonitoringPaused { return "Monitoring paused" }
+        if coordinator.latestSampleIsStale { return "Not reporting" }
+        if coordinator.isScanning && !coordinator.isBackgroundInvestigating { return "Paused during check" }
+        return "Live readings · loss over the last 60 seconds"
+    }
+
+    private var suitabilityStatusLabel: String {
+        if linkDown { return "Offline" }
+        if isMonitoringPaused { return "Monitoring paused" }
+        if coordinator.latestSampleIsStale { return "Not reporting" }
+        if coordinator.isScanning && !coordinator.isBackgroundInvestigating { return "Paused during check" }
+        return "Updated continuously"
+    }
+
     private var keyVitalsSection: some View {
-        ViewThatFits(in: .horizontal) {
+        let rel = reliabilityDisplay
+        return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 16) {
                 DashboardSpeedCard(
                     downMbps: speedValues.down,
@@ -565,6 +658,9 @@ struct HomeView: View {
                     testedMeta: lastSpeedMetaText,
                     isScanning: coordinator.isScanning && !coordinator.isBackgroundInvestigating,
                     isSpeedTesting: coordinator.isSpeedTesting,
+                    isSpeedTestOnly: coordinator.isSpeedTestOnly,
+                    isLinkDown: linkDown,
+                    isCaptivePortal: isCaptivePortal,
                     speedProgress: coordinator.progress.speed,
                     onRunSpeedTest: { coordinator.runSpeedTest(reason: "speed test requested") },
                     onCancelSpeedTest: { coordinator.cancelScan() }
@@ -572,10 +668,10 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity)
 
                 DashboardReliabilityCard(
-                    observationSummary: coordinator.liveAvailability.observationSummary,
-                    outageCount: coordinator.liveAvailability.outageCountText,
-                    totalDowntime: coordinator.liveAvailability.totalDowntimeText,
-                    longestOutage: coordinator.liveAvailability.longestOutageText
+                    observationSummary: rel.summary,
+                    outageCount: rel.outages,
+                    totalDowntime: rel.downtime,
+                    longestOutage: rel.longest
                 )
                 .frame(maxWidth: .infinity)
             }
@@ -588,16 +684,19 @@ struct HomeView: View {
                     testedMeta: lastSpeedMetaText,
                     isScanning: coordinator.isScanning && !coordinator.isBackgroundInvestigating,
                     isSpeedTesting: coordinator.isSpeedTesting,
+                    isSpeedTestOnly: coordinator.isSpeedTestOnly,
+                    isLinkDown: linkDown,
+                    isCaptivePortal: isCaptivePortal,
                     speedProgress: coordinator.progress.speed,
                     onRunSpeedTest: { coordinator.runSpeedTest(reason: "speed test requested") },
                     onCancelSpeedTest: { coordinator.cancelScan() }
                 )
 
                 DashboardReliabilityCard(
-                    observationSummary: coordinator.liveAvailability.observationSummary,
-                    outageCount: coordinator.liveAvailability.outageCountText,
-                    totalDowntime: coordinator.liveAvailability.totalDowntimeText,
-                    longestOutage: coordinator.liveAvailability.longestOutageText
+                    observationSummary: rel.summary,
+                    outageCount: rel.outages,
+                    totalDowntime: rel.downtime,
+                    longestOutage: rel.longest
                 )
             }
         }
@@ -608,7 +707,8 @@ struct HomeView: View {
     private var suitabilityStripSection: some View {
         DashboardSuitabilityStrip(
             items: suitabilityItems,
-            subtitle: checkTimeSubtitle
+            subtitle: checkTimeSubtitle,
+            statusLabel: suitabilityStatusLabel
         )
     }
 
@@ -632,11 +732,28 @@ struct HomeView: View {
     private var activeFindings: [DashboardFindingsPanel.FindingItem] {
         var items: [DashboardFindingsPanel.FindingItem] = []
 
-        // From current snapshot diagnosis
+        // From current network's latest diagnostic report. When live monitoring
+        // is active, drop monitor-scoped rules that have since cleared live so
+        // resolved outages don't linger, while preserving scan-only findings
+        // (e.g. bufferbloat, path MTU, Wi-Fi channel interference).
         if let diags = currentRunResult?.snapshot.diagnosis {
+            let liveRules = Set(coordinator.liveSample?.status.rules ?? [])
+            let hasLiveMonitor = coordinator.liveSample != nil
+            let catalog = coordinator.rulesCatalog.catalog
             for (idx, diag) in diags.enumerated() {
+                if hasLiveMonitor, let ruleID = diag.rule {
+                    let scope = catalog?[ruleID]?.scope
+                    let isMonitored = (scope == "both" || scope == "monitor")
+                        || (scope == nil && (ruleID == "SOCK-1" || ruleID == "CONN-1" || ruleID == "HOG-1"
+                            || ruleID == "D1" || ruleID.hasPrefix("P") || ruleID.hasPrefix("G")
+                            || ruleID == "N1" || ruleID == "N1c" || ruleID == "WJ-1"
+                            || ruleID == "WF-1" || ruleID == "DH-3" || ruleID.hasPrefix("CP")))
+                    if isMonitored && !liveRules.contains(ruleID) {
+                        continue
+                    }
+                }
                 let isWarn = diag.severity == "warn" || diag.severity == "critical"
-                let rule = diag.rule.flatMap { coordinator.rulesCatalog.catalog?[$0] }
+                let rule = diag.rule.flatMap { catalog?[$0] }
                 let advice = rule?.fix ?? rule?.fixAway ?? diag.action?.label ?? diag.action?.hint
                 // Buttons only for the network you are on now: see
                 // `repairsAreCurrent` for why a stored report never gets any.
@@ -676,24 +793,25 @@ struct HomeView: View {
 
     private var checkTableRows: [DashboardCheckTable.Row] {
         let snap = currentRunResult?.snapshot
+        let freshSnap = coordinator.freshNetworkRunSnapshot
         let mem = currentNetworkMemory
 
         var rows: [DashboardCheckTable.Row] = []
 
-        let gwRtt = coordinator.liveSample?.gateway.rttAvgMs ?? snap?.gateway.rttAvgMs
-        let measuredGwLoss = coordinator.liveSample?.gateway.lossPct ?? snap?.gateway.lossPct
+        let gwRtt = coordinator.liveSample?.gateway.rttAvgMs ?? freshSnap?.gateway.rttAvgMs
+        let measuredGwLoss = coordinator.liveSample?.gateway.lossPct ?? freshSnap?.gateway.lossPct
         let gwLoss = measuredGwLoss ?? 0
         let isRoamBlip = coordinator.hasRecentRoam && gwLoss < 10.0
-        let inetRtt = coordinator.liveSample?.internet.rttAvgMs ?? snap?.internetLatency.rttAvgMs
-        let measuredJitter = coordinator.currentJitter ?? snap?.internetLatency.rttJitterMs
-        let measuredInetLoss = coordinator.liveSample?.internet.lossPct ?? snap?.internetLatency.lossPct
+        let inetRtt = coordinator.liveSample?.internet.rttAvgMs ?? freshSnap?.internetLatency.rttAvgMs
+        let measuredJitter = coordinator.currentJitter ?? freshSnap?.internetLatency.rttJitterMs
+        let measuredInetLoss = coordinator.liveSample?.internet.lossPct ?? freshSnap?.internetLatency.lossPct
         let loss1 = measuredInetLoss ?? 0
         // Do not mix a live primary loss reading with a historical full-scan alternate reading.
         let measuredInetLossAlt: Double? = coordinator.liveSample != nil
             ? coordinator.liveSample?.internet.lossPctAlt
-            : snap?.internetLatency.lossPctAlt
+            : freshSnap?.internetLatency.lossPctAlt
         let rssi = resolvedRSSI
-        let txRate: Int? = coordinator.liveSample?.wifi?.txRate ?? snap?.wifi?.txRate.flatMap { Int($0) }
+        let txRate: Int? = coordinator.liveSample?.wifi?.txRate ?? freshSnap?.wifi?.txRate.flatMap { Int($0) }
         let snr = snap?.wifi?.snr
         let noise = snap?.wifi?.noise
         let channel = coordinator.liveSample?.wifi?.channel
@@ -1338,7 +1456,9 @@ struct HomeView: View {
         }
         let inetLoss = coordinator.liveSample?.internet.lossPct
             ?? coordinator.freshNetworkRunSnapshot?.internetLatency.lossPct
-        if EffectiveLoss.isIsolatedGatewayRateLimit(gatewayLoss: loss, internetLoss: inetLoss, gatewayFiltered: lossFiltering.filters(.gateway)) {
+        let gatewayRuleFiring = ["G1", "G2", "G3"].contains { coordinator.activeFiredRules.contains($0) }
+        if !gatewayRuleFiring,
+           EffectiveLoss.isIsolatedGatewayRateLimit(gatewayLoss: loss, internetLoss: inetLoss, gatewayFiltered: lossFiltering.filters(.gateway)) {
             return routerGatewayIP ?? "default gateway"
         }
         if loss > 0 {
@@ -1538,10 +1658,12 @@ struct HomeView: View {
     }
 
     private var vpnDetailText: String {
+        if isMonitoringPaused { return "Paused" }
+        if coordinator.latestSampleIsStale { return StaleSampleCopy.unknownValue }
         if vpnActive {
             return "On · \(vpnProviderName ?? "VPN tunnel")"
         }
-        guard coordinator.liveSample != nil || currentRunResult != nil else { return "Awaiting reading" }
+        guard coordinator.liveSample != nil || coordinator.freshNetworkRunSnapshot != nil else { return "Awaiting reading" }
         return "Off"
     }
 
@@ -1550,6 +1672,8 @@ struct HomeView: View {
     }
 
     private var connectionCostText: String {
+        if isMonitoringPaused { return "Paused" }
+        if coordinator.latestSampleIsStale { return StaleSampleCopy.unknownValue }
         guard coordinator.liveSample != nil else { return "Awaiting reading" }
         return coordinator.events.pathIsExpensive ? "Metered connection" : (coordinator.events.pathIsConstrained ? "Low Data Mode" : "Not flagged as metered")
     }
@@ -1570,7 +1694,14 @@ struct HomeView: View {
 
     private var lastSpeedMetaText: String {
         if let age = speedValues.age {
-            return vpnActive ? "\(age) · before VPN" : age
+            if vpnActive {
+                if coordinator.currentSpeedTestVPNActive == false {
+                    return "\(age) · before VPN"
+                } else if coordinator.currentSpeedTestVPNActive == true {
+                    return "\(age) · via VPN"
+                }
+            }
+            return age
         }
         return "not tested yet"
     }
@@ -1717,9 +1848,12 @@ struct HomeView: View {
         return IPAddressValidation.routerAdminURL(for: routerGatewayIP)
     }
 
+    /// Current network's latest diagnostic report (live session run or hydrated
+    /// history run). Strictly scoped to the active network by `coordinator.currentNetworkRun`
+    /// so scan-only measurements (Bufferbloat, MTU, IPv6, Traceroute, NAT, DHCP, Raw JSON)
+    /// do not wipe themselves out 25s after a check completes.
     private var currentRunResult: RunResult? {
-        guard coordinator.freshNetworkRunSnapshot != nil else { return nil }
-        return coordinator.currentRunResult
+        coordinator.currentRunResult
     }
 
     private var currentNetworkMemory: NetworkMemory? {
@@ -1744,9 +1878,9 @@ struct HomeView: View {
 
     private func copySupportSummary() {
         let text: String
+        // Strictly scope fallback snapshot to the current network so a report
+        // from a previous network can never bleed into the current one.
         let snapshotCandidate = coordinator.currentNetworkRun?.snapshot
-            ?? coordinator.latestRun?.snapshot
-            ?? coordinator.hydratedReport?.run
         let sampleCandidate = coordinator.liveSample ?? coordinator.monitor.latest
         let owned = coordinator.isCurrentNetworkOwned
         if let run = coordinator.currentNetworkRun {

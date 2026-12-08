@@ -126,9 +126,12 @@ extension HopwatchApp {
         coordinator.notifications.onNotificationAction = { [weak coordinator, weak delegate] id, _ in
             if id == "netdiag.captive-portal" {
                 coordinator?.openPortalPage()
+                return true
             } else if id.hasPrefix("netdiag.update.") {
                 delegate?.openSoftwareUpdate()
+                return true
             }
+            return false
         }
 
         // `--verify` runs the harness and exits from
@@ -261,9 +264,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
     }
 
     @MainActor
-    func updateActivationPolicy() {
+    func updateActivationPolicy(excluding closingWindow: NSWindow? = nil) {
         let hasContentWindows = NSApp.windows.contains { window in
-            window.isVisible && window.canBecomeMain && !(window.className.contains("NSStatusBarWindow"))
+            window !== closingWindow
+                && window.isVisible
+                && window.canBecomeMain
+                && !(window.className.contains("NSStatusBarWindow"))
         }
         let shouldBeRegular = Defaults.showInDock || hasContentWindows
         let targetPolicy: NSApplication.ActivationPolicy = shouldBeRegular ? .regular : .accessory
@@ -321,9 +327,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, @unchecked Sendable {
             forName: NSWindow.willCloseNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] notification in
+            let closing = notification.object as? NSWindow
             MainActor.assumeIsolated {
-                self?.updateActivationPolicy()
+                self?.updateActivationPolicy(excluding: closing)
             }
         }
         NotificationCenter.default.addObserver(

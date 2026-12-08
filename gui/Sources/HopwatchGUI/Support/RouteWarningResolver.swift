@@ -100,6 +100,9 @@ enum RouteWarningResolver {
         }
 
         // 4. Internet / Broadband status
+        let upstreamCategories: Set<String> = ["internet", "dns", "load", "ipv6", "mtu", "speed"]
+        let hasLocalOnlyRuleWarn = (!firedCategories.isEmpty && firedCategories.isDisjoint(with: upstreamCategories))
+            || (wifiRuleTint != nil && firedCategories.isDisjoint(with: upstreamCategories))
         var internetWarn = false
         if internetPingFiltered {
             // When internet ICMP ping is filtered (ICMP-1 / hotel Wi-Fi), the 100% ICMP loss
@@ -107,7 +110,7 @@ enum RouteWarningResolver {
             // or an actual degraded/outage stage should warn.
             if firedCategories.contains("internet") {
                 internetWarn = true
-            } else if case .degraded = stage, !routerWarn, !isWifiLaggy {
+            } else if case .degraded = stage, !routerWarn, !isWifiLaggy, !hasLocalOnlyRuleWarn {
                 internetWarn = true
             }
         } else if firedCategories.contains("internet") {
@@ -120,11 +123,11 @@ enum RouteWarningResolver {
             internetWarn = true
         } else if inetPing >= 120.0 && gwPing < 30.0 && !gatewayPingFiltered {
             internetWarn = true
-        } else if case .degraded = stage, !routerWarn, !isWifiLaggy {
+        } else if case .degraded = stage, !routerWarn, !isWifiLaggy, !hasLocalOnlyRuleWarn {
             // When user experiences degradation for calls/gaming/streaming/browsing
             // and local hops (Wi-Fi and Router) are verified clean, the culprit is the Internet/ISP.
             internetWarn = true
-        } else if case .degraded = stage, gatewayPingFiltered, !isWifiLaggy {
+        } else if case .degraded = stage, gatewayPingFiltered, !isWifiLaggy, !hasLocalOnlyRuleWarn {
             // When degraded and gateway ping is filtered while Wi-Fi is clean,
             // the degradation is upstream (Internet/ISP).
             internetWarn = true

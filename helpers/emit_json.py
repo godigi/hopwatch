@@ -79,7 +79,7 @@ def _json_env(name: str, default=None):
     try:
         return json.loads(raw, parse_constant=_refuse)
     except (ValueError, TypeError):
-        return default
+        return None
 
 
 def _maybe_float(name: str) -> float | None:
@@ -367,12 +367,8 @@ def build_suitability(data: dict) -> list[dict]:
 
 
 def build_baseline() -> dict | None:
-    raw = os.environ.get("NETDIAG_BASELINE_JSON", "")
-    if not raw.strip():
-        return None
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
+    parsed = _json_env("BASELINE_JSON")
+    if not isinstance(parsed, dict):
         return None
     return {
         "compared_runs": parsed.get("compared_runs", 0),
@@ -791,7 +787,7 @@ def main() -> None:
             "sampled_s": _maybe_float("TRAFFIC_SAMPLED_S"),
             "down_mbps": _maybe_float("TRAFFIC_DOWN_MBPS"),
             "up_mbps": _maybe_float("TRAFFIC_UP_MBPS"),
-            "top_processes": _json_env("TRAFFIC_TOP_JSON"),
+            "top_processes": _json_env("TRAFFIC_TOP_JSON", []),
         } if _bool("TRAFFIC_MEASURED") else None),
         # netdiag's own background watcher. The only object in this
         # document that describes netdiag rather than the network, and

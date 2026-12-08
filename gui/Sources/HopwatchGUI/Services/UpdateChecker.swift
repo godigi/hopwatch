@@ -17,9 +17,13 @@ final class UpdateChecker {
     var isChecking = false
     var isDownloading = false
     var isPreloaded = false
+    private(set) var preloadedVersion: String?
+    private var preloadingVersion: String?
     private var preloadedAppPath: String?
     private var preloadTempDir: URL?
     private var preloadTask: Task<Void, Never>?
+    private var installTask: Task<Void, Never>?
+    private var installGeneration = 0
     var downloadProgress: Double = 0.0
     var hasUpdate = false
     var availableRelease: GitHubRelease?
@@ -82,6 +86,7 @@ final class UpdateChecker {
 
                 if remoteVersion > localVersion {
                     if !manual && Defaults.skippedUpdateVersion == release.cleanVersion {
+                        self.invalidatePreload()
                         self.availableRelease = nil
                         self.hasUpdate = false
                         self.statusMessage = "Up to date (v\(Defaults.appVersion))"
@@ -91,6 +96,10 @@ final class UpdateChecker {
 
                     let hasArchive = release.assets.contains(where: { $0.isInstallableArchive })
                     if hasArchive {
+                        if (self.isPreloaded && self.preloadedVersion != release.cleanVersion)
+                            || (self.preloadTask != nil && self.preloadingVersion != release.cleanVersion) {
+                            self.invalidatePreload()
+                        }
                         self.availableRelease = release
                         self.hasUpdate = true
                         self.statusMessage = "New version available: v\(release.cleanVersion)"
@@ -115,6 +124,7 @@ final class UpdateChecker {
                         }
                     } else {
                         // Release tag exists but packaging is still in progress in CI
+                        self.invalidatePreload()
                         self.availableRelease = nil
                         self.hasUpdate = false
                         if manual {
@@ -125,6 +135,7 @@ final class UpdateChecker {
                         self.log.info("Release v\(release.cleanVersion) has no installable assets yet; waiting for packaging.")
                     }
                 } else {
+                    self.invalidatePreload()
                     self.availableRelease = nil
                     self.hasUpdate = false
                     self.statusMessage = "Up to date (v\(Defaults.appVersion))"
@@ -159,38 +170,103 @@ final class UpdateChecker {
         installUpdate()
     }
 
+    /// Cancels an in-flight download/install task so the app will not terminate
+    /// or relaunch behind the user's back.
+    func cancelInstall() {
+        installGeneration &+= 1
+        installTask?.cancel()
+        installTask = nil
+        isDownloading = false
+        downloadProgress = 0.0
+        errorMessage = nil
+        if let release = availableRelease {
+            statusMessage = isPreloaded
+                ? "Update ready: v\(release.cleanVersion)"
+                : "Update available: v\(release.cleanVersion)"
+        } else {
+            statusMessage = "Up to date (v\(Defaults.appVersion))"
+        }
+    }
+
     /// Mark a version as skipped so automatic update notifications/dialogs won't prompt for it again.
     func skipVersion(_ version: String) {
         Defaults.skippedUpdateVersion = version
+        cancelInstall()
+        invalidatePreload()
         hasUpdate = false
         availableRelease = nil
         statusMessage = "Up to date (v\(Defaults.appVersion))"
         log.notice("Skipped update version v\(version, privacy: .public)")
     }
 
+    /// Discards any preloaded bundle or cancels an in-flight preload task.
+    /// When a task is still active, cleanup of its temp directory is left to the
+    /// task's own error/cancellation path so we never race with an active DMG mount.
+    func invalidatePreload() {
+        let hadRunningTask = preloadTask != nil
+        if let task = preloadTask {
+            task.cancel()
+            preloadTask = nil
+        }
+        preloadingVersion = nil
+        isPreloaded = false
+        preloadedVersion = nil
+        preloadedAppPath = nil
+        if !hadRunningTask, let dir = preloadTempDir {
+            try? FileManager.default.removeItem(at: dir)
+            preloadTempDir = nil
+        }
+    }
+
+    /// True only when a preloaded bundle exists on disk and matches `version`.
+    func canUsePreloadedBundle(for version: String) -> Bool {
+        guard isPreloaded,
+              preloadedVersion == version,
+              let preloadedAppPath,
+              FileManager.default.fileExists(atPath: preloadedAppPath) else {
+            return false
+        }
+        return true
+    }
+
     /// Preloads update in background quietly so subsequent install is instantaneous.
     func startBackgroundPreload(for release: GitHubRelease) {
+        if (isPreloaded && preloadedVersion != release.cleanVersion)
+            || (preloadTask != nil && preloadingVersion != release.cleanVersion) {
+            invalidatePreload()
+        }
         guard !isDownloading, !isPreloaded, preloadTask == nil else { return }
         let asset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") })
             ?? release.assets.first(where: { $0.isInstallableArchive })
         guard let downloadURL = asset?.browserDownloadUrl else { return }
 
+        let targetVersion = release.cleanVersion
+        preloadingVersion = targetVersion
         preloadTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.preloadTask = nil }
             let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("HopwatchPreload-\(UUID().uuidString)")
             self.preloadTempDir = tempDir
+            var downloadedURL: URL?
+            defer {
+                if self.preloadingVersion == targetVersion {
+                    self.preloadTask = nil
+                    self.preloadingVersion = nil
+                }
+            }
             do {
                 try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
                 let downloader = FileDownloader()
-                let downloadedURL = try await downloader.download(from: downloadURL) { _ in }
+                let dl = try await downloader.download(from: downloadURL) { _ in }
+                downloadedURL = dl
                 try Task.checkCancellation()
                 guard let ext = Self.archiveExtension(forAssetNamed: asset?.name) else {
+                    try? FileManager.default.removeItem(at: dl)
                     try? FileManager.default.removeItem(at: tempDir)
                     return
                 }
                 let archivePath = tempDir.appendingPathComponent("update.\(ext)")
-                try FileManager.default.moveItem(at: downloadedURL, to: archivePath)
+                try FileManager.default.moveItem(at: dl, to: archivePath)
+                downloadedURL = nil
 
                 let extractDir = tempDir.appendingPathComponent("Extracted")
                 try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
@@ -220,16 +296,22 @@ final class UpdateChecker {
                 }
 
                 try Task.checkCancellation()
-                if let appPath {
+                if let appPath, self.availableRelease?.cleanVersion == targetVersion {
                     self.preloadedAppPath = appPath
+                    self.preloadedVersion = targetVersion
                     self.isPreloaded = true
-                    self.statusMessage = "v\(release.cleanVersion) ready to install"
-                    self.log.notice("Update v\(release.cleanVersion) preloaded and ready to install.")
+                    self.statusMessage = "v\(targetVersion) ready to install"
+                    self.log.notice("Update v\(targetVersion) preloaded and ready to install.")
                 } else {
                     try? FileManager.default.removeItem(at: tempDir)
+                    if self.preloadTempDir == tempDir { self.preloadTempDir = nil }
                 }
             } catch {
+                if let dl = downloadedURL {
+                    try? FileManager.default.removeItem(at: dl)
+                }
                 try? FileManager.default.removeItem(at: tempDir)
+                if self.preloadTempDir == tempDir { self.preloadTempDir = nil }
                 self.log.debug("Background preload failed: \(error.localizedDescription)")
             }
         }
@@ -242,23 +324,17 @@ final class UpdateChecker {
             return
         }
 
-        // Fast path: use already preloaded app bundle
-        if isPreloaded, let preloadedAppPath, FileManager.default.fileExists(atPath: preloadedAppPath) {
+        // Fast path: use already preloaded app bundle only when it matches the requested release
+        if canUsePreloadedBundle(for: release.cleanVersion), let preloadedAppPath {
             self.downloadProgress = 1.0
             self.statusMessage = "Relaunching…"
             self.replaceAndRelaunch(withAppAt: preloadedAppPath)
             return
         }
 
-        // Cancel any in-flight background preload to avoid duplicate concurrent downloads
-        if let preloadTask {
-            preloadTask.cancel()
-            self.preloadTask = nil
-            if let preloadTempDir {
-                try? FileManager.default.removeItem(at: preloadTempDir)
-                self.preloadTempDir = nil
-            }
-        }
+        // Discard any stale preloaded bundle or cancel an in-flight preload
+        // to avoid duplicate concurrent downloads or installing an older version.
+        invalidatePreload()
 
         // Look for installable asset (preferring direct .zip archive, falling back to .dmg)
         let asset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") })
@@ -270,24 +346,36 @@ final class UpdateChecker {
         }
 
         guard !isDownloading else { return }
+        installGeneration &+= 1
+        let gen = installGeneration
         isDownloading = true
         downloadProgress = 0.05
+        errorMessage = nil
         statusMessage = "Connecting…"
 
-        Task { [weak self] in
+        installTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.isDownloading = false }
+            defer {
+                if self.installGeneration == gen {
+                    self.isDownloading = false
+                    self.installTask = nil
+                }
+            }
             let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("HopwatchUpdate-\(UUID().uuidString)")
+            var downloadedURL: URL?
             do {
                 try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
 
                 self.statusMessage = "Downloading v\(release.cleanVersion)…"
                 let downloader = FileDownloader()
-                let downloadedURL = try await downloader.download(from: downloadURL) { [weak self] progress in
+                let dl = try await downloader.download(from: downloadURL) { [weak self] progress in
                     Task { @MainActor in
-                        self?.downloadProgress = progress
+                        guard let self, self.installGeneration == gen, self.isDownloading else { return }
+                        self.downloadProgress = progress
                     }
                 }
+                downloadedURL = dl
+                try Task.checkCancellation()
 
                 self.downloadProgress = 0.9
                 self.statusMessage = "Extracting update…"
@@ -297,12 +385,16 @@ final class UpdateChecker {
                 // like "../../x.zip" would have walked out of the temp
                 // directory. Only the extension is used; the file name is ours.
                 guard let ext = Self.archiveExtension(forAssetNamed: asset?.name) else {
+                    if let dl = downloadedURL { try? FileManager.default.removeItem(at: dl) }
                     try? FileManager.default.removeItem(at: tempDir)
-                    self.openReleasePage()
+                    if self.installGeneration == gen {
+                        self.errorMessage = "Unsupported update archive format."
+                    }
                     return
                 }
                 let archivePath = tempDir.appendingPathComponent("update.\(ext)")
-                try FileManager.default.moveItem(at: downloadedURL, to: archivePath)
+                try FileManager.default.moveItem(at: dl, to: archivePath)
+                downloadedURL = nil
 
                 // Unpack archive
                 let extractDir = tempDir.appendingPathComponent("Extracted")
@@ -338,6 +430,8 @@ final class UpdateChecker {
                     try? await Self.runTool("/usr/bin/hdiutil", ["detach", mountPoint.path, "-force", "-quiet"])
                 }
 
+                try Task.checkCancellation()
+
                 if let appPath {
                     self.downloadProgress = 1.0
                     self.statusMessage = "Relaunching…"
@@ -345,14 +439,22 @@ final class UpdateChecker {
                     return
                 }
 
-                // If unpack did not locate a direct .app, open release page
+                // If unpack did not locate a direct .app, report the error in-app
                 try? FileManager.default.removeItem(at: tempDir)
-                self.openReleasePage()
+                if self.installGeneration == gen {
+                    self.errorMessage = "Could not find Hopwatch.app in the downloaded archive."
+                }
+            } catch is CancellationError {
+                if let dl = downloadedURL { try? FileManager.default.removeItem(at: dl) }
+                try? FileManager.default.removeItem(at: tempDir)
+                self.log.debug("Update download/install cancelled by user")
             } catch {
+                if let dl = downloadedURL { try? FileManager.default.removeItem(at: dl) }
                 try? FileManager.default.removeItem(at: tempDir)
                 self.log.error("Installation failed: \(error.localizedDescription, privacy: .public)")
-                self.errorMessage = "Failed to install update."
-                self.openReleasePage()
+                if self.installGeneration == gen {
+                    self.errorMessage = "Failed to install update. You can download it from GitHub."
+                }
             }
         }
     }
@@ -378,19 +480,27 @@ final class UpdateChecker {
     /// unless it exits 0. Output is discarded: these tools are run with
     /// `-quiet`, and an unread pipe would stall them.
     nonisolated static func runTool(_ path: String, _ arguments: [String]) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else {
-                throw ToolFailure(tool: (path as NSString).lastPathComponent,
-                                  status: process.terminationStatus)
+        try Task.checkCancellation()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                try process.run()
+                process.waitUntilExit()
+                try Task.checkCancellation()
+                guard process.terminationStatus == 0 else {
+                    throw ToolFailure(tool: (path as NSString).lastPathComponent,
+                                      status: process.terminationStatus)
+                }
+            }.value
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
             }
-        }.value
+        }
     }
 
     /// Determines the installation destination for the updated app bundle.
@@ -420,7 +530,7 @@ final class UpdateChecker {
     }
 
     /// Helper to locate Hopwatch.app (or legacy Netdiag.app) in a directory or its immediate children
-    private func findApp(in directory: URL) -> String? {
+    func findApp(in directory: URL) -> String? {
         let fm = FileManager.default
         guard let contents = try? fm.contentsOfDirectory(atPath: directory.path) else { return nil }
         for appName in ["Hopwatch.app", "Netdiag.app"] {
@@ -430,8 +540,15 @@ final class UpdateChecker {
         }
         for item in contents {
             let sub = directory.appendingPathComponent(item)
-            if sub.lastPathComponent == "Hopwatch.app" || sub.lastPathComponent == "Netdiag.app" {
-                return sub.path
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: sub.path, isDirectory: &isDir), isDir.boolValue,
+                  let subContents = try? fm.contentsOfDirectory(atPath: sub.path) else {
+                continue
+            }
+            for appName in ["Hopwatch.app", "Netdiag.app"] {
+                if subContents.contains(appName) {
+                    return sub.appendingPathComponent(appName).path
+                }
             }
         }
         return nil
@@ -538,7 +655,6 @@ final class UpdateChecker {
             self.log.error("Could not start the update script: \(error.localizedDescription, privacy: .public)")
             self.errorMessage = "Couldn't start the installer. Please update manually."
             self.statusMessage = "Update failed"
-            self.openReleasePage()
             return
         }
 
@@ -546,32 +662,73 @@ final class UpdateChecker {
     }
 }
 
-/// Helper delegate for downloading files with real progress reporting.
+/// Helper delegate for downloading files with real progress reporting and cooperative Task cancellation.
 private final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     var onProgress: (@Sendable (Double) -> Void)?
+    private let lock = NSLock()
     private var continuation: CheckedContinuation<URL, Error>?
+    private var session: URLSession?
+    private var downloadTask: URLSessionDownloadTask?
+    private var cancelled = false
 
     func download(from url: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
         self.onProgress = progress
-        return try await withCheckedThrowingContinuation { cont in
-            self.continuation = cont
-            let config = URLSessionConfiguration.default
-            let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-            let task = session.downloadTask(with: url)
-            task.resume()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                lock.lock()
+                if cancelled {
+                    lock.unlock()
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                self.continuation = cont
+                let config = URLSessionConfiguration.default
+                let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+                let task = session.downloadTask(with: url)
+                self.session = session
+                self.downloadTask = task
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            self.cancel()
         }
+    }
+
+    private func cancel() {
+        lock.lock()
+        cancelled = true
+        let taskToCancel = downloadTask
+        let sessionToInvalidate = session
+        let cont = continuation
+        continuation = nil
+        downloadTask = nil
+        session = nil
+        lock.unlock()
+        taskToCancel?.cancel()
+        sessionToInvalidate?.invalidateAndCancel()
+        cont?.resume(throwing: CancellationError())
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         session.finishTasksAndInvalidate()
-        let tempTarget = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        lock.lock()
+        let isCancelled = cancelled
         let cont = continuation
         continuation = nil
+        self.downloadTask = nil
+        self.session = nil
+        lock.unlock()
+        guard !isCancelled, let cont else {
+            try? FileManager.default.removeItem(at: location)
+            return
+        }
+        let tempTarget = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         do {
             try FileManager.default.moveItem(at: location, to: tempTarget)
-            cont?.resume(returning: tempTarget)
+            cont.resume(returning: tempTarget)
         } catch {
-            cont?.resume(throwing: error)
+            cont.resume(throwing: error)
         }
     }
 
@@ -583,8 +740,13 @@ private final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unche
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         session.finishTasksAndInvalidate()
-        if let error, let cont = continuation {
-            continuation = nil
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        self.downloadTask = nil
+        self.session = nil
+        lock.unlock()
+        if let error, let cont {
             cont.resume(throwing: error)
         }
     }

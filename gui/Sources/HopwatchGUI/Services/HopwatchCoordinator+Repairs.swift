@@ -208,7 +208,7 @@ extension HopwatchCoordinator {
         }
 
         if let urlStr = liveSample?.publicInfo.captivePortalURL,
-           let url = URL(string: urlStr) {
+           let url = Self.validatedPortalURL(from: urlStr) {
             NSWorkspace.shared.open(url)
             eventLog.record(kind: "repair", summary: "Opened captive portal sign-in page", ruleID: "CP-1",
                             network: monitor.latest?.network.id)
@@ -240,12 +240,88 @@ extension HopwatchCoordinator {
                         network: monitor.latest?.network.id)
     }
 
+    /// Only allows `http` or `https` URLs with a non-empty host for captive-portal
+    /// redirects so untrusted `Location:` headers can never invoke local schemes
+    /// (e.g. `file://`, `smb://`) through `NSWorkspace.shared.open`.
+    nonisolated static func validatedPortalURL(from raw: String?) -> URL? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
     func runRepair(_ repair: RunSnapshot.Diagnosis.Repair, forRule ruleID: String) {
         guard !isRepairing else { return }
         repairOutcome = RepairOutcome(ruleID: ruleID, label: repair.label,
                                       phase: .working, detail: nil)
         repairTask = Task { [weak self] in
             await self?.performRepair(repair, forRule: ruleID)
+        }
+    }
+
+    /// Compiled-in privileged repair table (see
+    /// `docs/design/2026-10-07-repair-actions-design.md`).
+    ///
+    /// Root never executes `bin/hopwatch` (a user-writable checkout). Every
+    /// repair that requires an administrator password runs a fixed, hardcoded
+    /// system command compiled directly into the app binary, with zero
+    /// network-derived or user-supplied parameters interpolated.
+    nonisolated static func isCompiledAdminRepair(_ id: String) -> Bool {
+        id == "restart-lookups"
+    }
+
+    nonisolated static func runCompiledAdminRepair(id: String) async -> NetdiagRunner.RepairResult {
+        switch id {
+        case "restart-lookups":
+            return await Task.detached(priority: .userInitiated) {
+                let flushCmd = "/usr/bin/dscacheutil -flushcache"
+                let hupCmd = "/usr/bin/killall -HUP mDNSResponder"
+                let source = "do shell script \"\(flushCmd) && \(hupCmd)\" with administrator privileges"
+                var errorInfo: NSDictionary?
+                let script = NSAppleScript(source: source)
+                _ = script?.executeAndReturnError(&errorInfo)
+                if let errorInfo {
+                    let code = errorInfo[NSAppleScript.errorNumber] as? Int
+                    let msg = errorInfo[NSAppleScript.errorMessage] as? String
+                    if code == -128 {
+                        return NetdiagRunner.RepairResult(
+                            id: id,
+                            ok: false,
+                            dryRun: false,
+                            ran: [flushCmd, hupCmd],
+                            message: "Password prompt was cancelled, so nothing was changed."
+                        )
+                    }
+                    let detail = msg.map { ": \($0)" } ?? ""
+                    return NetdiagRunner.RepairResult(
+                        id: id,
+                        ok: false,
+                        dryRun: false,
+                        ran: [flushCmd, hupCmd],
+                        message: "Could not reset macOS's DNS cache\(detail). Toggle Wi-Fi off and on, or restart this Mac."
+                    )
+                }
+                return NetdiagRunner.RepairResult(
+                    id: id,
+                    ok: true,
+                    dryRun: false,
+                    ran: [flushCmd, hupCmd],
+                    message: "Cleared your Mac's DNS cache and restarted macOS's lookup service (mDNSResponder)."
+                )
+            }.value
+        default:
+            return NetdiagRunner.RepairResult(
+                id: id,
+                ok: false,
+                dryRun: false,
+                ran: [],
+                message: "Unknown privileged repair '\(id)'."
+            )
         }
     }
 

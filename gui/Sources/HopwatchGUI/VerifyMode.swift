@@ -2583,6 +2583,17 @@ private enum VerifyHarness {
         check(d5Res.culprit == .isp, "D5 unresponsive primary DNS attributes to ISP")
         check(d5Res.ispHealth == .warning, "D5 ISP health is warning")
 
+        let d7Res = HopAttributionResolver.resolve(
+            rules: ["D7"], isWifi: true, wifiRSSI: -50, gatewayRTT: 1.5, gatewayLoss: 0.0, inetRTT: 15.0, inetLoss: 0.0
+        )
+        check(d7Res.culprit == .mac, "D7 stale macOS DNS cache attributes to Mac")
+        check(d7Res.macHealth == .warning, "D7 Mac health is warning")
+        check(d7Res.ispHealth == .healthy, "D7 does not blame ISP")
+        check(HopwatchCoordinator.isCompiledAdminRepair("restart-lookups"),
+              "restart-lookups is routed through the compiled-in admin repair table")
+        check(!HopwatchCoordinator.isCompiledAdminRepair("quit-app"),
+              "non-admin repairs are not routed through the compiled-in admin repair table")
+
         let w6Res = HopAttributionResolver.resolve(
             rules: ["W6"], isWifi: true, wifiRSSI: -55, gatewayRTT: 2.0
         )
@@ -3522,8 +3533,10 @@ private enum VerifyHarness {
         check(effective(lossy) == 30, "unfiltered: real internet loss is still reported")
         check(tile(tiles(lossy), "gaming")?.verdict == .broken, "unfiltered: real loss still breaks Gaming")
         // Existing behaviours kept: roam blip and clean-internet control-plane loss.
-        let roamBlip = sample(gw: 6, inet: nil, rtt: 12, jitter: 2, filtered: false, rules: [])
-        check(effective(roamBlip, roam: true) == 0, "roam blip on the gateway is not attributed as loss")
+        let roamBlip = sample(gw: 6, inet: 3, rtt: 12, jitter: 2, filtered: false, rules: [])
+        check(effective(roamBlip, roam: true) == 3, "roam blip on the gateway is not attributed above measured internet loss")
+        let unmeasuredRoamBlip = sample(gw: 6, inet: nil, rtt: 12, jitter: 2, filtered: false, rules: [])
+        check(effective(unmeasuredRoamBlip, roam: true) == 6, "unmeasured internet leg is not fabricated as 0% loss during a roam")
         let cpRate = sample(gw: 40, inet: 0, rtt: 12, jitter: 2, filtered: false, rules: [])
         check(effective(cpRate) == 0, "clean internet: gateway loss is control-plane rate limiting")
 

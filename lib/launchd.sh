@@ -86,6 +86,8 @@ install_watcher_run() {
   <key>EnvironmentVariables</key>
   <dict>
     <key>NETDIAG_WATCHER</key><string>1</string>
+    <key>HOPWATCH_LOG_DIR</key><string>$x_log</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>StartInterval</key><integer>$THRESH_WATCHER_INTERVAL_S</integer>
   <key>RunAtLoad</key><false/>
@@ -177,6 +179,11 @@ install_recorder_run() {
     <string>--journal</string>
     <string>$x_log/events.jsonl</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOPWATCH_LOG_DIR</key><string>$x_log</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>

@@ -13,6 +13,7 @@ import CoreLocation
 struct OnboardingView: View {
     @Environment(HopwatchCoordinator.self) private var coordinator
     @Environment(AppSettings.self) private var appSettings
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -43,8 +44,8 @@ struct OnboardingView: View {
                  detail: coordinator.locationPermissions.isAuthorized
                      ? "Granted. Hopwatch can identify your Wi-Fi network and monitor connection health."
                      : (coordinator.locationPermissions.isDeniedOrRestricted
-                         ? "Required for Wi-Fi. Access is currently disabled in System Settings. Click Open Settings to enable Location Services so Hopwatch can show your Wi-Fi network name and radio diagnostics."
-                         : "Required for Wi-Fi. macOS hides Wi-Fi network names and radio details unless Location Services is enabled. Hopwatch uses this solely to identify your Wi-Fi network."),
+                         ? "Recommended for Wi-Fi. Access is currently disabled in System Settings. Click Open Settings so Hopwatch can show your Wi-Fi network name and radio details."
+                         : "Recommended for Wi-Fi. macOS hides Wi-Fi network names and radio details unless Location Services is enabled. Hopwatch uses this solely to identify your Wi-Fi network."),
                  done: coordinator.locationPermissions.isAuthorized,
                  action: coordinator.locationPermissions.isDeniedOrRestricted ? "Open Settings" : "Allow") {
                 if coordinator.locationPermissions.isDeniedOrRestricted {
@@ -66,7 +67,7 @@ struct OnboardingView: View {
 
             HStack(alignment: .firstTextBaseline) {
                 if !coordinator.locationPermissions.isAuthorized {
-                    Text("Without Location Services, Hopwatch groups networks by router MAC address instead of Wi-Fi name. You can grant it anytime in Settings.")
+                    Text("Without Location Services, Hopwatch groups networks automatically instead of showing Wi-Fi names. You can turn it on anytime in Settings.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -79,10 +80,10 @@ struct OnboardingView: View {
                 Spacer(minLength: 12)
                 Button(!coordinator.alerts.notificationsAuthorized
                        ? "Continue without alerts"
-                       : (!coordinator.locationPermissions.isAuthorized
-                           ? "Continue without Wi-Fi names"
-                           : "Get started")) {
+                       : "Get started") {
                     appSettings.hasOnboarded = true
+                    openWindow(id: WindowID.dashboard)
+                    NSApp.activate(ignoringOtherApps: true)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)

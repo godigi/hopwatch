@@ -26,8 +26,8 @@ public enum PlainEnglishTranslator {
 
     // MARK: - Primary Translation APIs
 
-    /// Translates a given rule ID and/or finding summary into a simple, friendly explanation.
-    public static func translate(ruleId: String? = nil, summary: String = "") -> PlainExplanation {
+    /// Translates a given rule ID, event kind, and/or finding summary into a simple, friendly explanation.
+    public static func translate(ruleId: String? = nil, kind: String? = nil, summary: String = "") -> PlainExplanation {
         let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let ruleId = ruleId {
@@ -35,6 +35,12 @@ public enum PlainEnglishTranslator {
             if !normalized.isEmpty, let curated = curatedRules[normalized] {
                 return curated
             }
+        }
+
+        if let kind = kind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !kind.isEmpty,
+           let curatedKind = curatedEventKinds[kind] {
+            return curatedKind
         }
 
         // If rule ID wasn't known or was nil, check if the summary matches known technical patterns
@@ -270,6 +276,66 @@ public enum PlainEnglishTranslator {
         return nil
     }
 
+    // MARK: - Curated Non-Rule Activity Event Explanations
+
+    private static let curatedEventKinds: [String: PlainExplanation] = [
+        "gap": PlainExplanation(
+            title: "Mac System Sleep",
+            explanation: "Your Mac was asleep or the lid was closed during this window, pausing background network monitoring.",
+            action: ""
+        ),
+        "wifi-roamed": PlainExplanation(
+            title: "Wi-Fi Access Point Roam",
+            explanation: "Your Mac roamed to a different Wi-Fi access point or mesh node on your network.",
+            action: ""
+        ),
+        "wifi-network-changed": PlainExplanation(
+            title: "Switched Network",
+            explanation: "Your Mac connected to a different Wi-Fi or wired network.",
+            action: ""
+        ),
+        "public-ip-changed": PlainExplanation(
+            title: "Public IP Address Changed",
+            explanation: "Your internet provider assigned your connection a new external IP address, or your Mac switched networks or VPN endpoints.",
+            action: ""
+        ),
+        "isp-changed": PlainExplanation(
+            title: "Internet Provider Changed",
+            explanation: "Your traffic began routing through a different internet service provider — typically after switching networks, failover to a backup line, or toggling a VPN.",
+            action: ""
+        ),
+        "country-changed": PlainExplanation(
+            title: "Apparent Country Changed",
+            explanation: "Your public IP geolocation moved to another country — most commonly caused by connecting to or disconnecting from a VPN.",
+            action: ""
+        ),
+        "vpn-connected": PlainExplanation(
+            title: "VPN Connected",
+            explanation: "A VPN tunnel became active and is now carrying your Mac's internet traffic.",
+            action: ""
+        ),
+        "vpn-disconnected": PlainExplanation(
+            title: "VPN Disconnected",
+            explanation: "Your VPN tunnel closed, so traffic is now going directly over your local network.",
+            action: "If you expected the VPN to stay active, check your VPN client to reconnect."
+        ),
+        "rule-cleared": PlainExplanation(
+            title: "Issue Resolved",
+            explanation: "A previously detected network condition has cleared and readings returned to normal.",
+            action: ""
+        ),
+        "repair-succeeded": PlainExplanation(
+            title: "Repair Completed",
+            explanation: "A network repair action completed successfully.",
+            action: ""
+        ),
+        "repair-failed": PlainExplanation(
+            title: "Repair Did Not Complete",
+            explanation: "A network repair attempt failed or did not finish cleanly.",
+            action: "Try running the repair again, or check your network settings and hardware."
+        ),
+    ]
+
     // MARK: - Curated ELI5 Rule Explanations
 
     private static let curatedRules: [String: PlainExplanation] = [
@@ -362,9 +428,9 @@ public enum PlainEnglishTranslator {
             action: "Check your modem and router, or run a full network scan to pinpoint the fault."
         ),
         "N1C": PlainExplanation(
-            title: "Action Required to Access Internet",
-            explanation: "You are connected to a network that requires signing in through a browser before allowing internet access (like in a hotel, cafe, or airport).",
-            action: "Open your web browser to view and accept the network's sign-in or splash page."
+            title: "Connected Without a Route Out",
+            explanation: "Your Mac is joined to Wi-Fi or Ethernet, but the network hasn't provided a working default router or route to reach the internet.",
+            action: "Reconnect to the network or renew your DHCP lease in System Settings → Network. If others have the same issue, restart the router."
         ),
         "W3": PlainExplanation(
             title: "Connected to Distant Access Point",
@@ -485,6 +551,11 @@ public enum PlainEnglishTranslator {
             title: "Faster DNS Server Available",
             explanation: "Your current DNS server works, but an alternative public DNS server would respond faster.",
             action: "Consider updating your DNS server addresses to 1.1.1.1 (Cloudflare) or 8.8.8.8 (Google)."
+        ),
+        "D7": PlainExplanation(
+            title: "macOS DNS Lookup Service Stuck or Stale",
+            explanation: "Your DNS server answered lookups directly, but macOS's own lookup service (mDNSResponder) failed to resolve the same website — usually because of a stale cached failure after waking from sleep or switching networks.",
+            action: "Reset your Mac's DNS cache to clear the stale entry and restart mDNSResponder."
         ),
         "SOCK-1": PlainExplanation(
             title: "System Out of Network Connections",

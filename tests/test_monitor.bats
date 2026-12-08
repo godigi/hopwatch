@@ -157,6 +157,7 @@ reset_state() {
   MON_GW_LAST_LOSS="" MON_INET_LAST_LOSS="" MON_INET_LAST_LOSS_ALT=""
   MON_WIFI_RSSI="" MON_WIFI_SNR="" MON_WIFI_TX_RATE=""
   MON_DNS_OK=1 MON_TCP_OK=1 MON_PUBLIC_OK=1 MON_CAPTIVE=0
+  MON_DNS_SYS_FAIL="" DNS_SYS_FAIL=0 DNS_SYS_FAIL_NAMES=""
   MON_DNS_LOCAL_FAIL="" DNS_LOCAL_FAIL=0
   MON_WEB_OK="" MON_MEASUREMENT_STATE="unknown"
   MON_VPN_ACTIVE=0 MON_ICMP_FILTERED=0 MON_DEGRADED=0
@@ -193,7 +194,7 @@ monitor_rules_here() {
 # reach. Everything the monitor cannot measure (NT-1, DI-*, DH-1, BL-1,
 # M1, MT1, V6-1, B1/B2, WS-1, WD-1) is scan-only by design and must not be
 # claimed by the stream.
-MONITOR_VOCABULARY='^(N1|N1c|G1|G2|G3|P1|P2|D1|CONN-1|HOG-1|SOCK-1|TCP-1|VPN-1|L1|L2|ICMP-1|W4)$'
+MONITOR_VOCABULARY='^(N1|N1c|G1|G2|G3|P1|P2|D1|D7|CONN-1|HOG-1|SOCK-1|TCP-1|VPN-1|L1|L2|ICMP-1|W4)$'
 
 scanner_rules() {
   . "$REPO/lib/diagnosis.sh"
@@ -208,6 +209,35 @@ scanner_rules() {
   [ "$(monitor_rules)" = "$(scanner_rules)" ]
   reset_state
   [ -z "$(monitor_rules)" ]
+}
+
+@test "parity: stuck macOS DNS lookup service is D7 on both, and clears when recovered" {
+  reset_state
+  MON_DNS_SYS_FAIL=1 DNS_SYS_FAIL=1 DNS_SYS_FAIL_NAMES="cloudflare.com"
+  local m s
+  m="$(monitor_rules)"
+  reset_state
+  MON_DNS_SYS_FAIL=1 DNS_SYS_FAIL=1 DNS_SYS_FAIL_NAMES="cloudflare.com"
+  s="$(scanner_rules)"
+  [ "$m" = "$s" ]
+  [[ "$m" == *"D7"* ]] || { echo "monitor: $m scanner: $s"; return 1; }
+
+  # Recovery: MON_DNS_SYS_FAIL=0 clears D7.
+  reset_state
+  MON_DNS_SYS_FAIL=0 MON_PREV_RULES="D7 "
+  monitor_rules_here
+  [ -z "$MON_RULES_SORTED" ]
+  [[ " $MON_CLEARABLE_RULES " == *" D7 "* ]]
+
+  # Suppressed by SOCK-1 and CP-1.
+  reset_state
+  MON_DNS_SYS_FAIL=1 MON_DNS_LOCAL_FAIL=1
+  monitor_rules_here
+  [[ "$MON_RULES_SORTED" != *"D7"* ]]
+  reset_state
+  MON_DNS_SYS_FAIL=1 MON_CAPTIVE=1
+  monitor_rules_here
+  [[ "$MON_RULES_SORTED" != *"D7"* ]]
 }
 
 @test "parity: heavy gateway loss produces G2 on both" {

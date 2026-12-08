@@ -84,10 +84,12 @@ struct DashboardHeadingView: View {
                 if isScanning {
                     Button(action: onCancelScan) {
                         HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
+                            Image(systemName: "xmark.circle")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.ColorToken.muted)
                             Text("Cancel check")
                                 .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.ColorToken.ink)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
@@ -109,12 +111,14 @@ struct DashboardHeadingView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(Theme.ColorToken.blue)
+                        .background(isLinkDown ? Theme.ColorToken.muted.opacity(0.35) : Theme.ColorToken.blue)
                         .foregroundStyle(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .shadow(color: Color.black.opacity(0.04), radius: 2, y: 1)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isLinkDown)
+                    .help(isLinkDown ? "Connect to a network to run a full check" : "Run a full diagnostic check including speed and bufferbloat")
                 }
             }
         }
@@ -177,19 +181,24 @@ struct DashboardStatusHeroView: View {
                 }
             }
 
-            if let pill = statusPillText {
-                Text(pill)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(statusPillTint ?? iconTint)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3.5)
-                    .background(statusPillBackground ?? iconBackground)
-                    .clipShape(Capsule())
-            } else if let detectedTime, !detectedTime.isEmpty {
-                Text(detectedTime)
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.ColorToken.quiet)
-                    .lineLimit(1)
+            if statusPillText != nil || (detectedTime != nil && !detectedTime!.isEmpty) {
+                VStack(alignment: .trailing, spacing: 2) {
+                    if let pill = statusPillText {
+                        Text(pill)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(statusPillTint ?? iconTint)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(statusPillBackground ?? iconBackground)
+                            .clipShape(Capsule())
+                    }
+                    if let detectedTime, !detectedTime.isEmpty {
+                        Text(detectedTime)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(Theme.ColorToken.quiet)
+                            .lineLimit(1)
+                    }
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -202,6 +211,177 @@ struct DashboardStatusHeroView: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(iconTint.opacity(0.3), lineWidth: 1)
         )
+    }
+}
+
+/// Unified Dashboard progress card for new-network arrival checks and
+/// user-initiated full / speed checks, matching the menu bar's
+/// `MenuCheckProgressHeroView` with an optional collapsible phase grid.
+struct DashboardCheckProgressHeroView: View {
+    let headline: String
+    var eyebrow: String? = nil
+    let snapshot: ScanProgressSummary.Snapshot
+    let progress: ScanProgress
+    var showPhaseDetailsToggle: Bool = true
+    var onCancel: (() -> Void)? = nil
+
+    @State private var showDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: Theme.Radius.statusIcon)
+                        .fill(Theme.ColorToken.blue.opacity(0.14))
+                        .frame(width: 32, height: 32)
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                .frame(width: 32, height: 32)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    if let eyebrow, !eyebrow.isEmpty {
+                        Text(eyebrow.uppercased())
+                            .font(.system(size: 9, weight: .bold))
+                            .kerning(0.6)
+                            .foregroundStyle(Theme.ColorToken.blue)
+                    }
+                    Text(headline)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Theme.ColorToken.ink)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                if let trailing = snapshot.trailingText {
+                    Text(trailing)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Theme.ColorToken.muted)
+                }
+
+                if showPhaseDetailsToggle && progress.hasPlan {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showDetails.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(showDetails ? "Hide steps" : "Details")
+                            Image(systemName: showDetails ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.ColorToken.blue)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Theme.ColorToken.nodeBackground.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let onCancel {
+                    Button(action: onCancel) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text("Cancel")
+                        }
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.ColorToken.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Theme.ColorToken.nodeBackground.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text(snapshot.activityText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.ColorToken.ink.opacity(0.85))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if !snapshot.stages.isEmpty {
+                    HStack(spacing: 12) {
+                        ForEach(snapshot.stages) { stage in
+                            stageChip(stage)
+                        }
+                    }
+                }
+            }
+
+            if let fraction = snapshot.fraction {
+                GeometryReader { geo in
+                    let clamped = min(max(fraction, 0.03), 1.0)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Theme.ColorToken.blue.opacity(0.15))
+                        Capsule()
+                            .fill(Theme.ColorToken.blue)
+                            .frame(width: max(8, geo.size.width * CGFloat(clamped)))
+                            .animation(.easeInOut(duration: 0.25), value: clamped)
+                    }
+                }
+                .frame(height: 5)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(Theme.ColorToken.blue)
+                    .controlSize(.mini)
+            }
+
+            if showDetails && progress.hasPlan {
+                Divider().foregroundStyle(Theme.ColorToken.blue.opacity(0.15))
+                ScanProgressView(progress: progress)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Theme.ColorToken.blueWash, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Theme.ColorToken.blue.opacity(0.25), lineWidth: 1)
+        )
+    }
+
+    private func stageChip(_ stage: ScanProgressSummary.Stage) -> some View {
+        HStack(spacing: 4) {
+            switch stage.state {
+            case .done:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.green)
+            case .active:
+                ZStack {
+                    Circle()
+                        .fill(Theme.ColorToken.blue.opacity(0.22))
+                        .frame(width: 10, height: 10)
+                    Circle()
+                        .fill(Theme.ColorToken.blue)
+                        .frame(width: 5.5, height: 5.5)
+                }
+            case .skipped:
+                Image(systemName: "minus.circle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.ColorToken.quiet)
+            case .pending:
+                Image(systemName: "circle")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Theme.ColorToken.quiet)
+            }
+
+            Text(stage.title)
+                .font(.system(size: 10.5, weight: stage.state == .active ? .semibold : .medium))
+                .foregroundStyle(
+                    stage.state == .active ? Theme.ColorToken.blue
+                    : (stage.state == .done ? Theme.ColorToken.ink.opacity(0.75) : Theme.ColorToken.quiet)
+                )
+                .lineLimit(1)
+        }
+        .help(stage.tooltip)
     }
 }
 
@@ -253,6 +433,7 @@ struct DashboardRouteView: View {
     /// for the readings. Neither "fine" nor "faulty" has been established
     /// for a hop nothing can reach.
     var linkDown: Bool = false
+    var cadenceText: String = "Live readings · loss over the last 60 seconds"
 
     @State private var copiedPublicIP = false
     @State private var isHoveringPublicIP = false
@@ -265,7 +446,7 @@ struct DashboardRouteView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.ColorToken.ink)
                 Spacer()
-                Text("Live readings · loss over the last 60 seconds")
+                Text(cadenceText)
                     .font(.system(size: 10))
                     .foregroundStyle(Theme.ColorToken.muted)
             }
@@ -669,13 +850,17 @@ struct DashboardRouteView: View {
 
         return ZStack {
             Circle()
-                .fill(state == .down ? Theme.ColorToken.redWash : (isCulprit ? culpritWash : (isWarning ? Theme.ColorToken.amberWash : Theme.ColorToken.nodeBackground)))
+                .fill(state == .down ? Theme.ColorToken.redWash
+                      : state == .unknown ? Theme.ColorToken.nodeBackground
+                      : (isCulprit ? culpritWash : (isWarning ? Theme.ColorToken.amberWash : Theme.ColorToken.nodeBackground)))
                 .frame(width: 44, height: 44)
                 .overlay(
                     Circle()
-                        .strokeBorder(state == .down ? Theme.ColorToken.red.opacity(0.6) : (isCulprit ? culpritTint : (isWarning ? Theme.ColorToken.amber.opacity(0.6) : Theme.ColorToken.line)), lineWidth: isCulprit ? 2 : 1)
+                        .strokeBorder(state == .down ? Theme.ColorToken.red.opacity(0.6)
+                                      : state == .unknown ? Theme.ColorToken.line
+                                      : (isCulprit ? culpritTint : (isWarning ? Theme.ColorToken.amber.opacity(0.6) : Theme.ColorToken.line)), lineWidth: (isCulprit && state != .unknown) ? 2 : 1)
                 )
-                .shadow(color: isCulprit ? culpritTint.opacity(0.15) : Color.black.opacity(0.04), radius: isCulprit ? 5 : 3, y: 1)
+                .shadow(color: (isCulprit && state != .unknown) ? culpritTint.opacity(0.15) : Color.black.opacity(0.04), radius: (isCulprit && state != .unknown) ? 5 : 3, y: 1)
 
             Image(systemName: icon)
                 .font(.system(size: 20))
@@ -1880,28 +2065,37 @@ struct DashboardSpeedCard: View {
     let testedMeta: String?
     let isScanning: Bool
     var isSpeedTesting: Bool = false
+    var isSpeedTestOnly: Bool = false
+    var isLinkDown: Bool = false
+    var isCaptivePortal: Bool = false
     var speedProgress: ScanProgress.Speed? = nil
     let onRunSpeedTest: () -> Void
     var onCancelSpeedTest: (() -> Void)? = nil
 
     private var displayedDownMbps: String {
-        if isSpeedTesting, let speed = speedProgress {
-            if speed.direction == .download, let mbps = speed.mbps {
-                return String(format: "%.1f", mbps)
-            } else if let dl = speed.downloadMbps {
-                return String(format: "%.1f", dl)
+        if isSpeedTesting {
+            if let speed = speedProgress {
+                if speed.direction == .download, let mbps = speed.mbps {
+                    return String(format: "%.1f", mbps)
+                } else if let dl = speed.downloadMbps {
+                    return String(format: "%.1f", dl)
+                }
             }
+            return "—"
         }
         return downMbps
     }
 
     private var displayedUpMbps: String {
-        if isSpeedTesting, let speed = speedProgress {
-            if speed.direction == .upload, let mbps = speed.mbps {
-                return String(format: "%.1f", mbps)
-            } else if let ul = speed.uploadMbps {
-                return String(format: "%.1f", ul)
+        if isSpeedTesting {
+            if let speed = speedProgress {
+                if speed.direction == .upload, let mbps = speed.mbps {
+                    return String(format: "%.1f", mbps)
+                } else if let ul = speed.uploadMbps {
+                    return String(format: "%.1f", ul)
+                }
             }
+            return "—"
         }
         return upMbps
     }
@@ -1912,6 +2106,10 @@ struct DashboardSpeedCard: View {
 
     private var isUploadActive: Bool {
         isSpeedTesting && speedProgress?.direction == .upload
+    }
+
+    private var canStartSpeedTest: Bool {
+        !isScanning && !isLinkDown && !isCaptivePortal
     }
 
     var body: some View {
@@ -1929,7 +2127,7 @@ struct DashboardSpeedCard: View {
 
                 Spacer()
 
-                if isSpeedTesting {
+                if isSpeedTesting && isSpeedTestOnly {
                     Button(action: { onCancelSpeedTest?() }) {
                         HStack(spacing: 4) {
                             Image(systemName: "xmark")
@@ -1944,28 +2142,36 @@ struct DashboardSpeedCard: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
-                } else {
-                    Button(action: onRunSpeedTest) {
-                        HStack(spacing: 4) {
-                            if isScanning {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                Text("Testing…")
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 9, weight: .bold))
-                                Text("Test Speed")
-                            }
-                        }
+                } else if isSpeedTesting {
+                    Text("Measuring…")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Theme.ColorToken.blue)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Theme.ColorToken.blueWash)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    Button(action: onRunSpeedTest) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 9, weight: .bold))
+                            Text("Test Speed")
+                        }
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(canStartSpeedTest ? Theme.ColorToken.blue : Theme.ColorToken.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(canStartSpeedTest ? Theme.ColorToken.blueWash : Theme.ColorToken.neutralWash)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
-                    .disabled(isScanning)
+                    .disabled(!canStartSpeedTest)
+                    .opacity(canStartSpeedTest ? 1.0 : 0.65)
+                    .help(
+                        isLinkDown ? "Connect to a network to run a speed test"
+                        : (isCaptivePortal ? "Sign in to this network before running a speed test"
+                           : (isScanning ? "A network check is already running" : "Run a download and upload speed test"))
+                    )
                 }
             }
 
@@ -2038,18 +2244,6 @@ struct DashboardSpeedCard: View {
             if isSpeedTesting {
                 SpeedTestProgressBarView(speed: speedProgress)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
-            }
-
-            // Subtitle
-            if isSpeedTesting {
-                HStack(spacing: 4) {
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text(activeTestingSubtitle)
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.ColorToken.muted)
-                }
-                .lineLimit(1)
             } else {
                 Text(testedMeta ?? "Run a speed test to check download and upload bandwidth.")
                     .font(.system(size: 10))
@@ -2459,6 +2653,7 @@ struct DashboardRecentActivityPanel: View {
 struct DashboardSuitabilityStrip: View {
     let items: [SuitabilityEngine.Item]
     var subtitle: String? = nil
+    var statusLabel: String = "Updated continuously"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -2467,13 +2662,19 @@ struct DashboardSuitabilityStrip: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(Theme.ColorToken.ink)
 
-                Text("· Live real-world activity assessment")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.ColorToken.muted)
+                if let subtitle, !subtitle.isEmpty {
+                    Text("· \(subtitle)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.ColorToken.muted)
+                } else {
+                    Text("· Real-world activity assessment")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.ColorToken.muted)
+                }
 
                 Spacer()
 
-                Text("Updated continuously")
+                Text(statusLabel)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Theme.ColorToken.quiet)
             }

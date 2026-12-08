@@ -81,7 +81,12 @@ def get_disk_version(bundle_path: str, fw_name: str) -> str:
                 if e != "Current" and os.path.isdir(os.path.join(versions_dir, e))
             ]
             if entries:
-                return sorted(entries)[-1]
+                def _ver_key(name: str):
+                    parts = []
+                    for tok in name.split("."):
+                        parts.append((0, int(tok)) if tok.isdigit() else (1, tok))
+                    return parts
+                return sorted(entries, key=_ver_key)[-1]
         except OSError:
             pass
     info_plist = os.path.join(bundle_path, "Contents", "Info.plist")
@@ -143,6 +148,7 @@ def find_running_version(
         lsof_out = subprocess.check_output(
             ["lsof", "-p", str(pid)],
             text=True,
+            errors="replace",
             stderr=subprocess.DEVNULL,
             timeout=2.0,
         )
@@ -165,6 +171,7 @@ def inspect_browsers(ps_text: str | None = None) -> list[dict[str, object]]:
             ps_text = subprocess.check_output(
                 ["ps", "-eo", "uid,pid,command"],
                 text=True,
+                errors="replace",
                 stderr=subprocess.DEVNULL,
             )
         except Exception:
@@ -260,7 +267,7 @@ def main() -> int:
     ps_text = None
     if args.ps_file:
         try:
-            with open(args.ps_file, "r") as f:
+            with open(args.ps_file, "r", encoding="utf-8", errors="replace") as f:
                 ps_text = f.read()
         except OSError as err:
             print(f"Error reading ps file: {err}", file=sys.stderr)

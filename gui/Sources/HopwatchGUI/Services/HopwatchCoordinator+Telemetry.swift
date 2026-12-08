@@ -39,7 +39,6 @@ extension HopwatchCoordinator {
             return sample
         }
         if !linkIsDown,
-           !isArrivalCheck,
            Defaults.monitoringEnabled,
            !monitor.isPaused(besides: Self.scanPauseReason),
            (isScanning || monitor.isAwaitingFirstSample),
@@ -79,8 +78,14 @@ extension HopwatchCoordinator {
                 || event.network.map(history.canonicalID) == canonical {
                 return true
             }
-            if let net = event.network, NetworkIdentity.isPrivateOrLocalGateway(net) {
-                if let liveSsid = liveSSID, (canonical == "ssid:\(liveSsid)" || canonical == history.canonicalID("ssid:\(liveSsid)")) {
+            if let net = event.network,
+               let eventCanon = NetworkIdentity.canonical(net),
+               eventCanon.hasPrefix("gw:"),
+               NetworkIdentity.isPrivateOrLocalGateway(eventCanon) {
+                if let liveSsid = liveSSID,
+                   (canonical == "ssid:\(liveSsid)" || canonical == history.canonicalID("ssid:\(liveSsid)")),
+                   (connectionChangedAt == nil || event.date >= connectionChangedAt!),
+                   (monitor.latest?.link.gateway == nil || eventCanon == "gw:\(monitor.latest!.link.gateway!)") {
                     return true
                 }
             }
@@ -198,21 +203,7 @@ extension HopwatchCoordinator {
 
     var activeScanProgressSubtitle: String? {
         guard isScanning else { return nil }
-        if progress.isSpeedTesting, let speed = progress.speed {
-            let arrow = speed.directionSymbol.map { "\($0) " } ?? ""
-            let stage = speed.stage.isEmpty ? "Speed test" : PhaseLabel.humanised(speed.stage)
-            if let mbps = speed.mbps {
-                return String(format: "%@%@ · %.1f Mbps", arrow, stage, mbps)
-            }
-            return "\(arrow)\(stage)…"
-        }
-        if let bb = progress.bufferbloat, bb.stage != "" {
-            return "Testing bufferbloat & latency under load…"
-        }
-        if let running = progress.runningPhase {
-            return "\(running.label)…"
-        }
-        return nil
+        return ScanProgressSummary.optionalActivityDescription(from: progress, isWiFi: linkIsWiFi)
     }
 
     var lossFiltering: EffectiveLoss.Filtering {
@@ -445,34 +436,8 @@ extension HopwatchCoordinator {
         if let res = activeResolution {
             return res.message.isEmpty ? res.title : "\(res.title) — \(res.message)"
         }
-        if let sample = liveSample {
-            let snap = currentNetworkRun?.snapshot
-            let items = SuitabilityEngine.evaluateAll(.init(
-                monitorSample: sample,
-                speedTest: currentSuitabilitySpeed,
-                savedSuitability: snap?.suitability,
-                catalog: rulesCatalog.catalog,
-                firedRules: sample.status.rules,
-                isLinkUp: sample.link.up,
-                isDoubleNat: snap?.wan.doubleNat.detected ?? false,
-                mtu: snap?.mtu.effective ?? snap?.mtu.pathSize ?? 1500,
-                vpnActive: sample.vpn.active,
-                vpnName: sample.vpn.name,
-                currentJitter: currentJitter,
-                effectiveLoss: effectiveLoss,
-                lossFiltering: lossFiltering,
-                isSettling: isSettling,
-                isArrivalCheck: isArrivalCheck
-            ))
-            if let degraded = SuitabilityEngine.synthesizeDegradedExperience(
-                items: items,
-                monitorSample: sample,
-                currentJitter: currentJitter,
-                effectiveLoss: effectiveLoss,
-                lossFiltering: lossFiltering
-            ) {
-                return "\(degraded.headline) — \(degraded.subtitle)"
-            }
+        if liveSample != nil, let degraded = currentDegradedExperience {
+            return "\(degraded.headline) — \(degraded.subtitle)"
         }
         let currentSnapshot = currentNetworkRun?.snapshot
         if let cause = currentSnapshot?.mostLikelyRootCause, !cause.isEmpty {

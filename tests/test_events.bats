@@ -1078,3 +1078,75 @@ assert len(eps) == 1 and eps[0]['network'] == '$S1', eps
 assert len(eps) == 1 and eps[0]['network'] == 'wifi:gw=10.9.9.1', eps
 "
 }
+
+@test "fold_identity does not refile a single-sided weak id onto a different MAC group" {
+  # Home claims gw=192.168.1.1 inside a bracketed stretch. After a sleep gap,
+  # Hotel (different MAC) sees wifi:gw=192.168.1.1 right before Hotel's MAC.
+  # The Hotel event must NOT be refiled onto Home.
+  NET="wifi:mac=aa:aa:aa:aa:aa:aa" NET_LABEL="Home" ev monitor-started 2026-10-07T08:00:00Z 1
+  NET="wifi:gw=192.168.1.1"        NET_LABEL=""     ev rule-fired      2026-10-07T08:01:00Z 2 L2
+  NET="wifi:mac=aa:aa:aa:aa:aa:aa" NET_LABEL="Home" ev rule-cleared    2026-10-07T08:02:00Z 3 L2
+  NET="wifi:mac=aa:aa:aa:aa:aa:aa" NET_LABEL="Home" ev gap             2026-10-07T10:00:00Z 4 7000
+  NET="wifi:gw=192.168.1.1"        NET_LABEL=""     ev rule-fired      2026-10-07T10:01:00Z 5 G2
+  NET="wifi:mac=bb:bb:bb:bb:bb:bb" NET_LABEL="Hotel" ev rule-cleared   2026-10-07T10:02:00Z 6 G2
+  run read_events
+  [ "$status" -eq 0 ]
+  eps_for G2 "
+assert all(e['network'] != 'wifi:mac=aa:aa:aa:aa:aa:aa' for e in eps), eps
+assert any(e['network'] == 'wifi:gw=192.168.1.1' for e in eps), eps
+"
+}
+
+@test "monitor_sample _journal_prune survives corrupt UTF-8 and rolls atomically" {
+  local j="$BATS_TEST_TMPDIR/corrupt-events.jsonl"
+  python3 - "$j" "$REPO/helpers" <<'PY'
+import os, sys
+path, helpers_dir = sys.argv[1], sys.argv[2]
+sys.path.insert(0, helpers_dir)
+import monitor_sample
+
+with open(path, "wb") as f:
+    for i in range(15):
+        f.write(f'{{"ts":"2026-10-07T00:00:{i:02d}Z","kind":"rule-fired"}}\n'.encode("utf-8"))
+    # Inject invalid UTF-8 byte sequence
+    f.write(b'{"ts":"2026-10-07T00:00:15Z","kind":"bad-\xff\xfe"}\n')
+
+os.environ["NETDIAG_KEEP_EVENTS"] = "10"
+monitor_sample._journal_prune(path)
+
+with open(path, encoding="utf-8") as f:
+    live = f.readlines()
+with open(path[:-6] + "-archive.jsonl", encoding="utf-8") as f:
+    arch = f.readlines()
+
+assert len(live) == 10, len(live)
+assert len(arch) == 6, len(arch)
+PY
+}
+
+@test "events.py handles naive timestamps, invalid UTF-8, unhashable fields, and non-int seq" {
+  local j="$BATS_TEST_TMPDIR/messy.jsonl"
+  python3 - "$j" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(b'{"t":"2026-10-06T20:00:00","seq":"bad","kind":"rule-fired","from":["x"],"to":"G2","network":"wifi:mac=aa:aa:aa:aa:aa:aa"}\n')
+    f.write(b'{"t":"2026-10-06T20:01:00Z","seq":2,"kind":"rule-cleared","from":"G2","to":null,"summary":"bad-\xff","network":"wifi:mac=aa:aa:aa:aa:aa:aa"}\n')
+PY
+  run env THRESH_EV_RESTART_BRIDGE_S=120 python3 "$REPO/helpers/events.py" --journal "$j" --hours 0
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "events.py flushes restart candidates when switching to another network" {
+  NET="wifi:mac=aa:aa:aa:aa:aa:aa" ev rule-fired      2026-10-06T10:00:00Z 1 G2
+  NET="wifi:mac=aa:aa:aa:aa:aa:aa" ev monitor-started 2026-10-06T10:01:00Z 1
+  NET="wifi:mac=bb:bb:bb:bb:bb:bb" ev rule-fired      2026-10-06T12:00:00Z 2 L2
+  NET="wifi:mac=bb:bb:bb:bb:bb:bb" ev rule-cleared    2026-10-06T12:01:00Z 3 L2
+  NET="wifi:mac=aa:aa:aa:aa:aa:aa" ev rule-cleared    2026-10-06T17:00:00Z 4 G2
+  run read_events
+  [ "$status" -eq 0 ]
+  eps_for G2 "
+assert len(eps) == 2, eps
+restart_eps = [e for e in eps if e['ended_by'] == 'monitor-restart']
+assert len(restart_eps) == 1 and restart_eps[0]['duration_s'] == 60, eps
+"
+}

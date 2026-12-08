@@ -251,6 +251,11 @@ struct MainWindow: View {
     }
 
     private var updatedAgeText: String {
+        if !appSettings.monitoringEnabled || coordinator.monitor.isPaused(besides: HopwatchCoordinator.scanPauseReason) {
+            return "Monitoring paused"
+        }
+        if coordinator.linkIsDown { return "Offline" }
+        if coordinator.latestSampleIsStale { return "Not reporting" }
         guard let ts = coordinator.liveSample?.timestamp else { return "Awaiting fresh reading" }
         return "Updated \(RelativeTime.string(from: ts))"
     }
@@ -326,23 +331,32 @@ struct MainWindow: View {
         }
         if coordinator.monitor.isPaused(besides: HopwatchCoordinator.scanPauseReason),
            let reason = coordinator.monitor.pauseReason {
-            return "Paused — \(reason)"
+            return reason.lowercased() == "user" ? "Paused" : "Paused — \(reason)"
         }
         guard appSettings.monitoringEnabled else { return "Monitoring is off" }
         if coordinator.isBackgroundInvestigating { return "Investigating issue" }
         if let error = coordinator.monitor.lastError { return error }
         if !coordinator.monitor.isRunning { return "Starting…" }
+        if coordinator.linkIsDown { return "No active link" }
         let cadence = coordinator.liveSample?.status.cadenceS ?? appSettings.fastInterval
         return "Monitoring · every \(cadence)s"
     }
 
     private var monitoringDotColor: Color {
         guard appSettings.monitoringEnabled, coordinator.monitor.isRunning else { return .secondary }
-        if coordinator.monitor.isPaused(besides: HopwatchCoordinator.scanPauseReason)
-            || coordinator.isBackgroundInvestigating {
-            return .yellow
+        if coordinator.monitor.isPaused(besides: HopwatchCoordinator.scanPauseReason) {
+            return .secondary
         }
-        return .green
+        if coordinator.isBackgroundInvestigating {
+            return Theme.ColorToken.amber
+        }
+        switch coordinator.currentHealth {
+        case .critical: return .red
+        case .warning:  return Theme.ColorToken.amber
+        case .checking: return Theme.ColorToken.blue
+        case .paused:   return .secondary
+        case .healthy:  return .green
+        }
     }
 
     // MARK: - Detail

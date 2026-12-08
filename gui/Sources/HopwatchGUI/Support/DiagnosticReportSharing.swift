@@ -47,21 +47,42 @@ enum DiagnosticReportSharing {
         return json
     }
 
+    enum SaveResult: Equatable {
+        case saved(URL)
+        case cancelled
+        case failed(String)
+    }
+
     /// Opens an NSSavePanel and saves text content to the selected destination.
+    /// Surfaces disk write failures to the user rather than dropping them silently.
     @MainActor
+    @discardableResult
     static func saveFile(
         content: String,
         defaultName: String,
         contentType: UTType
-    ) {
+    ) -> SaveResult {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = defaultName
         panel.allowedContentTypes = [contentType]
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, let url = panel.url {
-            try? content.write(to: url, atomically: true, encoding: .utf8)
+        guard panel.runModal() == .OK, let url = panel.url else {
+            return .cancelled
+        }
+        do {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            return .saved(url)
+        } catch {
+            let message = error.localizedDescription
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Could not save file"
+            alert.informativeText = "Hopwatch could not write \"\(url.lastPathComponent)\": \(message)"
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return .failed(message)
         }
     }
 }

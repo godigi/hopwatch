@@ -126,6 +126,10 @@ final class NetworkEventWatcher: NSObject {
     func markSettling() {
         lastEventAt = Date()
     }
+
+    func clearSettlingForTesting() {
+        lastEventAt = nil
+    }
 }
 
 // CoreWLAN calls these on its own queue.

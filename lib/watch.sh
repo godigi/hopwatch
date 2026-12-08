@@ -11,11 +11,15 @@ watch_run() {
   printf 'netdiag --watch: every %ds, Ctrl-C to stop.\n' "$WATCH_INTERVAL_S"
   printf 'history appended to %s/baseline.jsonl\n\n' "$LOG_DIR"
   WATCH_ITER=0
+  WATCH_SLEEP_PID=""
   # Invoked via the `trap` below — an indirect dispatch that static
   # analysis can't follow, so the body reads as both uncalled (SC2329)
   # and unreachable (SC2317). It is neither.
   # shellcheck disable=SC2329,SC2317
   watch_stop() {
+    if [ -n "${WATCH_SLEEP_PID:-}" ]; then
+      kill "$WATCH_SLEEP_PID" 2>/dev/null || true
+    fi
     printf '\nnetdiag --watch stopped after %d iteration(s).\n' "$WATCH_ITER"
     printf 'See %s/baseline.jsonl or run: netdiag --summary\n' "$LOG_DIR"
     exit 0
@@ -43,6 +47,9 @@ watch_run() {
       *)
         printf 'netdiag --watch: iteration failed (exit %d); retrying.\n' "$rc" ;;
     esac
-    sleep "$WATCH_INTERVAL_S"
+    sleep "$WATCH_INTERVAL_S" &
+    WATCH_SLEEP_PID=$!
+    wait "$WATCH_SLEEP_PID" 2>/dev/null || true
+    WATCH_SLEEP_PID=""
   done
 }

@@ -73,7 +73,17 @@ ipv6_run() {
       bad "ping6 2606:4700:4700::1111: ${IPV6_PING_LOSS}% loss"
     fi
 
-    aaaa="$(with_timeout 3 dig +time=2 +tries=1 +short AAAA cloudflare.com @1.1.1.1 2>/dev/null | head -1)"
+    # Query over IPv6 first so pure IPv6-only networks (no IPv4 route) can
+    # prove AAAA resolution [V6-3], then fall back to the system resolver
+    # and IPv4 Cloudflare. Filter through ipv6_parse_aaaa so macOS dig's
+    # stdout timeout message (`;; connection timed out...`) never counts.
+    aaaa="$(ipv6_parse_aaaa "$(with_timeout 3 dig +time=2 +tries=1 +short AAAA cloudflare.com @2606:4700:4700::1111 2>/dev/null)")"
+    if [ -z "$aaaa" ]; then
+      aaaa="$(ipv6_parse_aaaa "$(with_timeout 3 dig +time=2 +tries=1 +short AAAA cloudflare.com 2>/dev/null)")"
+    fi
+    if [ -z "$aaaa" ] && [ -n "${GATEWAY:-}" ]; then
+      aaaa="$(ipv6_parse_aaaa "$(with_timeout 3 dig +time=2 +tries=1 +short AAAA cloudflare.com @1.1.1.1 2>/dev/null)")"
+    fi
     if [ -n "$aaaa" ]; then
       IPV6_AAAA_OK=1
       ok "AAAA cloudflare.com → $aaaa"
@@ -184,4 +194,12 @@ ipv6_is_v6_only() {
   [ "${3:-0}" -eq 1 ] || return 1
   [ -z "${4:-}" ]     || return 1
   return 0
+}
+
+# Extract the first real IPv6 address from `dig +short AAAA` output.
+# macOS dig writes `;; connection timed out; no servers could be reached`
+# to stdout on failure; ignoring comment lines and requiring a colon-bearing
+# hex address keeps timeouts and CNAMEs from counting as working AAAA DNS.
+ipv6_parse_aaaa() {
+  printf '%s\n' "${1:-}" | awk '!/^[[:space:]]*;/ && /^[0-9A-Fa-f:]+$/ && index($0, ":") > 0 { print; exit }'
 }

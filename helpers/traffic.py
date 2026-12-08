@@ -25,6 +25,7 @@ so a sample straddling midnight would compute a negative interval.
 """
 
 import json
+import math
 import re
 import sys
 
@@ -38,7 +39,7 @@ import sys
 #
 # Matched on the process name only, before the `.pid` suffix.
 SELF = frozenset({
-    "netdiag", "curl", "dig", "nc", "ping", "ping6", "traceroute", "traceroute6",
+    "hopwatch", "netdiag", "curl", "dig", "nc", "ping", "ping6", "traceroute", "traceroute6",
     "mtr", "mtr-packet", "speedtest", "speedtest-cli", "sntp", "nettop",
     "python3", "gping",
 })
@@ -71,15 +72,20 @@ def parse_snapshots(text):
             continue
         if current is None:
             continue
-        fields = line.split(",")
-        if len(fields) < 4:
+        # nettop CSV rows end with a trailing comma (`time,proc.pid,in,out,`).
+        # Split the last two numeric columns from the right so process names
+        # containing commas (e.g. `App,Inc.123`) stay intact.
+        trimmed = line[:-1] if line.endswith(",") else line
+        parts = trimmed.rsplit(",", 2)
+        if len(parts) < 3 or "," not in parts[0]:
             continue
-        match = _PROC.match(fields[1].strip())
+        _, proc_col = parts[0].split(",", 1)
+        match = _PROC.match(proc_col.strip())
         if not match:
             continue
         try:
-            bytes_in = int(fields[2])
-            bytes_out = int(fields[3])
+            bytes_in = int(parts[1])
+            bytes_out = int(parts[2])
         except ValueError:
             continue
         key = (match.group("name"), int(match.group("pid")))
@@ -116,7 +122,7 @@ def deltas(first, last):
 
 
 def mbps(byte_count, seconds):
-    if seconds <= 0:
+    if not math.isfinite(seconds) or seconds <= 0:
         return 0.0
     return round(byte_count * 8 / seconds / 1_000_000, 2)
 
@@ -135,6 +141,9 @@ def main():
         seconds = float(args[0])
     except ValueError:
         print("traffic.py: sample seconds must be a number", file=sys.stderr)
+        return 3
+    if not math.isfinite(seconds):
+        print("traffic.py: sample seconds must be finite", file=sys.stderr)
         return 3
 
     snapshots = parse_snapshots(sys.stdin.read())
