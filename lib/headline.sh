@@ -146,11 +146,12 @@ headline_run() {
   # output on non-numeric strings (clearing LC_ALL so LC_NUMERIC=C takes effect).
   _fmt_num() {
     local _out
-    if _out="$(unset LC_ALL; LC_NUMERIC=C printf "$1" "$2" 2>/dev/null)"; then
-      printf '%s' "$_out"
-    else
-      printf '%s' "$2"
-    fi
+    case "$1" in
+      '%.0f') _out="$(unset LC_ALL; LC_NUMERIC=C printf '%.0f' "$2" 2>/dev/null)" || _out="$2" ;;
+      '%.1f') _out="$(unset LC_ALL; LC_NUMERIC=C printf '%.1f' "$2" 2>/dev/null)" || _out="$2" ;;
+      *)      _out="$2" ;;
+    esac
+    printf '%s' "$_out"
   }
 
   if [ -n "$GATEWAY" ] && [ -n "$GW_LOSS" ]; then
