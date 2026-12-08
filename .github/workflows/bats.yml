@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   bats:
     runs-on: macos-latest
@@ -24,6 +28,8 @@ jobs:
         # /opt/homebrew/bin/bash or /usr/local/bin/bash, which makes the
         # --help smoke test fail on a stock runner.
         run: brew install bats-core jq bash
+      - name: Check Python helper syntax
+        run: git ls-files -z -- 'helpers/*.py' 'scripts/*.py' | xargs -0 python3 -m py_compile
       - name: Run bats tests
         run: bats tests/
 
@@ -135,6 +141,16 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            gui/.build/repositories
+            gui/.build/checkouts
+          key: ${{ runner.os }}-spm-${{ hashFiles('gui/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
 
       - name: Run HopwatchGUI Swift unit tests
         run: make test-gui

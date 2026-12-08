@@ -38,6 +38,5 @@ gui/build/
 # were committed in 3e5ca0b before anyone noticed; a tracked .pid is
 # stale the moment the process exits.
 .superpowers/
-gui/Resources/AppIcon.iconset
 .Codex/
 .nimbalyst/

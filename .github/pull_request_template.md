@@ -14,7 +14,7 @@
 ## Checklist
 
 - [ ] Commits follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `refactor:`, etc.)
-- [ ] `shellcheck bin/hopwatch install.sh lib/*.sh` passes with 0 warnings
+- [ ] `make lint` passes with 0 warnings (`shellcheck` + Python syntax check)
 - [ ] `bats tests/` passes
 - [ ] `make test-gui` passes (if GUI code was modified)
 - [ ] Added tests for any new behavior or regression prevention

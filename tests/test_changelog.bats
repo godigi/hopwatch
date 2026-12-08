@@ -213,6 +213,31 @@ PY
   [ "$out" = "chore(release): bump version to 1.2.3" ]
 }
 
+@test "bump.py skips CI releases when only internal commits exist" {
+  python3 -I - "$REPO/scripts/bump.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("bump", sys.argv[1])
+bump = importlib.util.module_from_spec(spec); spec.loader.exec_module(bump)
+
+assert not bump.has_releasable_commits([
+    "abc1234 ci: bump shellcheck timeout",
+    "def5678 docs: update README badges",
+    "1112222 chore(deps): update actions/checkout",
+    "3334444 test: add changelog guard",
+])
+assert bump.has_releasable_commits([
+    "abc1234 ci: bump shellcheck timeout",
+    "def5678 fix: prevent false captive portal alert",
+])
+assert bump.has_releasable_commits([
+    "abc1234 feat(gui): add live chart hover",
+])
+assert bump.has_releasable_commits([
+    "abc1234 chore!: drop macOS 13 support",
+])
+PY
+}
+
 @test "every released version's section actually has notes" {
   while read -r v; do
     [ -n "$v" ] || continue

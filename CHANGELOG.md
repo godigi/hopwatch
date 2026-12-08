@@ -8,6 +8,16 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
 
 ## [Unreleased]
 
+### Added
+- **Release Checksums (`SHA256SUMS.txt`) & Installer Verification**: `.github/workflows/release.yml` now generates and uploads `SHA256SUMS.txt` for every release, and `install-app.sh` verifies the downloaded DMG/ZIP against it when present.
+- **Dependabot & Local Lint Target**: Added `.github/dependabot.yml` for GitHub Actions and SwiftPM (`gui/`) updates, added a `make lint` target matching CI (`shellcheck` across all tracked shell scripts + Python syntax checks), and added Python `py_compile` + SwiftPM caching to `.github/workflows/bats.yml`.
+
+### Changed
+- **CI Hardening & Timeouts**: Added PR `concurrency` cancellation to `bats.yml` and `shellcheck.yml`, increased the `shellcheck` job timeout from 45 to 90 minutes to cover the `prod1` CI slot wait, and replaced the unpinned `curl | bash` Sentry CLI install in `release.yml` with Homebrew (`getsentry/tools/sentry-cli`).
+- **Homebrew Cask**: Declared `depends_on formula: "bash"` in `Casks/hopwatch.rb` so Homebrew installs Bash 5 automatically alongside the cask.
+- **Repository Hygiene & Documentation**: Removed duplicate/unreferenced binary assets (`assets/hopwatch.icns`, `assets/hopwatch-icon-1024.png`, and old redesign mockup PNGs), optimized `assets/hopwatch-icon.png`, added a `1280×640` `assets/social-preview.png` banner (used as the README hero), added a curated `docs/README.md` index, streamlined `README.md` (Homebrew/DMG first, concise Unix voice), moved `llms.txt` to `gh-pages`, removed `docs/BACKLOG.md` and `docs/design/hopwatch-redesign-preview.html`, refreshed `examples/sample-output.txt` and `.github/ISSUE_TEMPLATE/bug_report.yml`, cleaned up `.gitignore` and script CLI output, and aligned `Makefile`, `.githooks/pre-push`, `AGENTS.md`, `CONTRIBUTING.md`, `CLAUDE.md`, `README.md`, and `.github/pull_request_template.md` with the PR ruleset and `auto-version.yml` release flow.
+- **Signal-High Automated Releases (`scripts/bump.py`)**: `bump.py --ci` now skips cutting a new public release when all commits since the last tag are strictly internal (`ci:`, `docs:`, `chore:`, `test:`, `style:`, `build:`) without breaking changes.
+
 ## [1.25.0] - 2026-12-08
 
 ### Added

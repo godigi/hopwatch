@@ -17,21 +17,20 @@ Every change that lands on `main` represents a released version that users can d
   - `feat:` / substantial new capabilities (minor bump, e.g. 1.20.1 → 1.21.0).
   - Breaking changes (`BREAKING CHANGE:` or `feat!:`) (major bump, e.g. 1.20.1 → 2.0.0).
 
-### 3. Automated Version Bump & Release
-- When the user confirms shipping a new release, run `make ship` (or `make ship-all` for full CLI+GUI test runs):
-  1. Runs test verification (`make test-gui`).
-  2. Runs `python3 scripts/bump.py`, which automatically:
-     - Inspects unreleased commits or `--type` to determine the bump level (patch, minor, or major).
-     - Updates version numbers in `bin/hopwatch`, `Casks/hopwatch.rb`, `VerifyMode.swift`, and `sample-output.json`.
+### 3. Automated Version Bump & Release (PR → `main`)
+- `main` is protected by a GitHub ruleset (`main: reviewed PRs only`) requiring pull requests and passing checks (`bats`, `shellcheck`, `gui`, `review`). Direct pushes to `main` are blocked.
+- When the user confirms shipping a batch of changes:
+  1. Run local verification (`make ship-all` or `make lint && make test`, plus `make install-gui` to test the rebuilt app locally).
+  2. Open a pull request against `main` with clear `## [Unreleased]` notes in `CHANGELOG.md`.
+  3. Once the PR is reviewed and merged into `main`, `.github/workflows/auto-version.yml` automatically runs `python3 -I scripts/bump.py --ci` using `RELEASE_DEPLOY_KEY`:
+     - Inspects unreleased commits to determine the SemVer bump level (patch, minor, or major).
+     - Updates version numbers in `bin/hopwatch`, `Casks/hopwatch.rb`, `CITATION.cff`, `gui/Sources/HopwatchGUI/VerifyMode.swift`, and `examples/sample-output.json`.
      - Rolls `CHANGELOG.md`'s `[Unreleased]` section into the new version header with today's date and links.
-     - Creates the `chore(release): bump version to X.Y.Z` commit and annotated git tag `vX.Y.Z`.
-  3. Pushes the release commit and tags to `origin/main`. GitHub Actions (`.github/workflows/release.yml`) automatically publishes the GitHub Release with the bundled DMG and ZIP assets.
-  4. Automatically runs `make install-gui` to bundle, sign, install to `/Applications/Hopwatch.app`, and relaunch the app.
+     - Pushes the `chore(release): bump version to X.Y.Z` commit and annotated git tag `vX.Y.Z`, then dispatches `.github/workflows/release.yml` to build, sign, notarize, checksum (`SHA256SUMS.txt`), and publish the GitHub Release.
 
-### 4. Safety Net via Git Hooks
-- Git hooks are maintained in `.githooks/` and active via `git config core.hooksPath .githooks`.
-- If a standard `git push origin main` is run with unreleased commits, the `.githooks/pre-push` hook automatically intercepts it, runs `scripts/bump.py`, tags the release, and pushes the release commit and tags together.
+### 4. Local Hooks (Unprotected Forks Only)
+- `.githooks/pre-push` is kept as an opt-in local safeguard (`git config core.hooksPath .githooks` + `HOPWATCH_LOCAL_BUMP=1`) for unprotected forks/mirrors. On `godigi/hopwatch`, `auto-version.yml` owns version bumps upon PR merge.
 
 ### 5. Local Work vs. Remote Release Gate
-- Development and testing are performed locally first. Changes are kept local until verified.
-- **Never push to `main` or cut a new release without explicit confirmation from the user.**
+- Development and testing are performed locally first on a feature branch. Changes are kept local until verified.
+- **Never merge to `main` or cut a new release without explicit confirmation from the user.**

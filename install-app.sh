@@ -29,7 +29,7 @@ if [ "$OS_VER" -lt 14 ]; then
   die "Hopwatch requires macOS 14 Sonoma or newer (current: $(sw_vers -productVersion))."
 fi
 
-bold "⚡ Installing Hopwatch for macOS..."
+bold "==> Installing Hopwatch for macOS..."
 
 # Determine install destination
 if [ -w "/Applications" ]; then
@@ -96,6 +96,20 @@ if ! curl -fL --progress-bar "$DOWNLOAD_URL" -o "$ARCHIVE_PATH"; then
     curl -fL --progress-bar "$DOWNLOAD_URL" -o "$ARCHIVE_PATH" || die "Failed to download Hopwatch from $DOWNLOAD_URL"
   else
     die "Failed to download Hopwatch from $DOWNLOAD_URL"
+  fi
+fi
+
+# ── Verify checksum (when SHA256SUMS.txt is published for this release) ──
+CHECKSUMS_URL="${DOWNLOAD_URL%/*}/SHA256SUMS.txt"
+CHECKSUMS_PATH="$TMP_DIR/SHA256SUMS.txt"
+if curl -fsSL "$CHECKSUMS_URL" -o "$CHECKSUMS_PATH" 2>/dev/null; then
+  EXPECTED_SHA="$(awk -v name="$ASSET_NAME" '$2 == name { print $1; exit }' "$CHECKSUMS_PATH")"
+  if [ -n "$EXPECTED_SHA" ]; then
+    ACTUAL_SHA="$(shasum -a 256 "$ARCHIVE_PATH" | awk '{ print $1 }')"
+    if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+      die "SHA-256 checksum mismatch for $ASSET_NAME (expected $EXPECTED_SHA, got $ACTUAL_SHA)"
+    fi
+    cyan "• Verified SHA-256 checksum for $ASSET_NAME"
   fi
 fi
 
@@ -172,8 +186,8 @@ fi
 # ── Launch ───────────────────────────────────────────────────────────────
 open "$TARGET_APP"
 
-green "✔ Hopwatch successfully installed to $TARGET_APP"
+green "==> Hopwatch installed to $TARGET_APP"
 printf '\n'
-bold "  Menu Bar:  Look for the ● indicator in your top macOS menu bar"
+bold "  Menu Bar:  Hopwatch is now running in your menu bar"
 bold "  Terminal:  Run 'hopwatch' or 'hopwatch --quick' from any terminal"
 printf '\n'

@@ -12,10 +12,15 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   shellcheck:
     runs-on: self-hosted
-    timeout-minutes: 45
+    # The limit includes the prod1 CI slot wait (up to 45 min).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Run shellcheck

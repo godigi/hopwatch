@@ -8,6 +8,7 @@ cask "hopwatch" do
   homepage "https://godigi.github.io/hopwatch/"
 
   depends_on macos: :sonoma
+  depends_on formula: "bash"
 
   app "Hopwatch.app"
   binary "#{appdir}/Hopwatch.app/Contents/Resources/cli/bin/hopwatch"
@@ -20,9 +21,6 @@ cask "hopwatch" do
   ]
 
   caveats <<~EOS
-    Hopwatch requires Bash 5+ (macOS ships Bash 3.2):
-      brew install bash
-
     Optional tools for full diagnostics (Ookla speedtest, per-hop mtr):
       brew install teamookla/speedtest/speedtest mtr gping
   EOS

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# .githooks/pre-push — Automatically bumps version and tags if unreleased commits exist
+# .githooks/pre-push — Local safety hook for direct pushes to main.
+# Note: on godigi/hopwatch, `main` is protected by a GitHub ruleset requiring
+# reviewed PRs, and `.github/workflows/auto-version.yml` handles version bumps
+# automatically upon PR merge. This hook stays as an opt-in safeguard only when
+# pushing directly to an unprotected fork/mirror (set HOPWATCH_LOCAL_BUMP=1).
 set -euo pipefail
 
-if [ "${HOPWATCH_NO_BUMP:-0}" = "1" ] || [ "${NETDIAG_NO_BUMP:-0}" = "1" ]; then
+if [ "${HOPWATCH_LOCAL_BUMP:-0}" != "1" ] || [ "${HOPWATCH_NO_BUMP:-0}" = "1" ] || [ "${NETDIAG_NO_BUMP:-0}" = "1" ]; then
     exit 0
 fi
 
@@ -20,10 +24,10 @@ while read -r local_ref local_oid remote_ref remote_oid; do
         # Check if there are unreleased commits that are not already a release chore
         if echo "$UNRELEASED_COMMITS" | grep -vE '^[0-9a-f]+ chore\(release\):' | grep -q .; then
             echo ""
-            echo "🔔 [hopwatch] Detected unreleased commits since ${LATEST_TAG:-initial commit}:"
+            echo "[hopwatch] Detected unreleased commits since ${LATEST_TAG:-initial commit}:"
             echo "$UNRELEASED_COMMITS" | sed 's/^/   /'
             echo ""
-            echo "🚀 Automatically bumping version and cutting release..."
+            echo "[hopwatch] Bumping version and cutting release..."
             python3 "$REPO_ROOT/scripts/bump.py"
             echo ""
             echo "Pushing updated release commit and tags..."
