@@ -316,6 +316,7 @@ struct ActivityRow: View {
 
     private var tagText: String? {
         if entry.kind == "rule-cleared" { return "Resolved" }
+        if entry.kind == "repair" { return "Action" }
         if entry.kind == "gap" { return "Sleep" }
         if let sev = severity {
             switch sev {
@@ -398,6 +399,10 @@ enum EventStyle {
             return "exclamationmark.triangle.fill"
         case "rule-cleared":
             return "checkmark.circle.fill"
+        case "repair":
+            return "wrench.and.screwdriver.fill"
+        case "monitor-started":
+            return "play.circle.fill"
         case "gap":
             return "moon.fill"
         default:
@@ -428,6 +433,7 @@ enum EventStyle {
             default: return .red
             }
         case "rule-cleared": return .green
+        case "repair": return .blue
         case "vpn-disconnected": return .orange
         default: return .secondary
         }
@@ -1566,10 +1572,6 @@ struct MenuFooterView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-
-                Text("v\(AppVersion.display)")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.ColorToken.muted.opacity(0.8))
 
                 Button("Quit", action: onQuit)
                     .buttonStyle(.plain)

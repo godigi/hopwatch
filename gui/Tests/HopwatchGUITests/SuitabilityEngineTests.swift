@@ -1316,6 +1316,63 @@ import Testing
         )
         #expect(degraded == nil)
     }
+
+    @Test func captivePortalShowsSignInRequiredInsteadOfPacketLoss() {
+        var sample = MonitorSample()
+        sample.link = .init(up: true, type: "wifi")
+        sample.gateway = .init(lossPct: 0.0, rttAvgMs: 6.0, rttJitterMs: 1.0)
+        sample.internet = .init(lossPct: 100.0, rttAvgMs: nil, rttJitterMs: nil)
+        sample.publicInfo.captivePortal = true
+        sample.status.rules = ["CP-1"]
+
+        let items = SuitabilityEngine.evaluateAll(
+            .init(monitorSample: sample, firedRules: ["CP-1"], isLinkUp: true, effectiveLoss: 100.0)
+        )
+        #expect(items.count == 5)
+        #expect(items.allSatisfy { $0.status == "Sign-in required" && $0.metric == "Captive portal" && $0.verdict == .broken })
+    }
+
+    @Test func w4RuleUsesSlowWiFiMetricOnVPNAndStreamingInsteadOfMisleadingPlaceholders() throws {
+        let catalogJSON = #"""
+        {"schema":6,"rules":[
+          {"id":"W4","title":"Wi-Fi transmit rate collapsed","severity":"warn","impacts":{"streaming":"degraded","vpn":"degraded","browsing":"degraded"}}
+        ]}
+        """#.data(using: .utf8)!
+        let catalog = try JSONDecoder().decode(RulesCatalog.self, from: catalogJSON)
+
+        var sample = MonitorSample()
+        sample.link = .init(up: true, type: "wifi")
+        sample.internet = .init(lossPct: 0.0, rttAvgMs: 30.0, rttJitterMs: 4.0)
+
+        let inputs = SuitabilityEngine.Inputs(
+            monitorSample: sample,
+            catalog: catalog,
+            firedRules: ["W4"],
+            isLinkUp: true,
+            currentJitter: 4.0,
+            effectiveLoss: 0.0
+        )
+
+        let vpn = SuitabilityEngine.evaluateVPN(inputs)
+        #expect(vpn.verdict == .degraded)
+        #expect(vpn.metric == "Slow Wi-Fi")
+
+        let streaming = SuitabilityEngine.evaluateStreaming(inputs)
+        #expect(streaming.verdict == .degraded)
+        #expect(streaming.metric == "Slow Wi-Fi")
+    }
+
+    @Test func monitoredRuleFallbackCoversLiveRulesAndExcludesScanOnlyRules() {
+        #expect(HopwatchCoordinator.isMonitoredRule("W4", catalog: nil))
+        #expect(HopwatchCoordinator.isMonitoredRule("L1", catalog: nil))
+        #expect(HopwatchCoordinator.isMonitoredRule("L2", catalog: nil))
+        #expect(HopwatchCoordinator.isMonitoredRule("D7", catalog: nil))
+        #expect(HopwatchCoordinator.isMonitoredRule("TCP-1", catalog: nil))
+        #expect(HopwatchCoordinator.isMonitoredRule("ICMP-1", catalog: nil))
+        #expect(!HopwatchCoordinator.isMonitoredRule("PX-1", catalog: nil))
+        #expect(!HopwatchCoordinator.isMonitoredRule("PR-1", catalog: nil))
+        #expect(!HopwatchCoordinator.isMonitoredRule("B1", catalog: nil))
+    }
 }
 
 

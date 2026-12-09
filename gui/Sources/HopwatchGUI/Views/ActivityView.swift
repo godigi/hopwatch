@@ -213,7 +213,8 @@ struct ActivityView: View {
         let csv = coordinator.exportActivityCSV(currentNetworkOnly: currentNetworkOnly)
         let name = "Hopwatch-Activity-\(Date().formatted(.iso8601.year().month().day())).csv"
         let type = UTType.commaSeparatedText
-        if case .saved(let url) = DiagnosticReportSharing.saveFile(content: csv, defaultName: name, contentType: type) {
+        switch DiagnosticReportSharing.saveFile(content: csv, defaultName: name, contentType: type) {
+        case .saved(let url):
             withAnimation {
                 exportToast = "Saved \(url.lastPathComponent)"
             }
@@ -223,6 +224,18 @@ struct ActivityView: View {
                     exportToast = nil
                 }
             }
+        case .failed(let message):
+            withAnimation {
+                exportToast = "Export failed: \(message)"
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(3.5))
+                withAnimation {
+                    exportToast = nil
+                }
+            }
+        case .cancelled:
+            break
         }
     }
 
@@ -287,7 +300,11 @@ struct ActivityView: View {
     }
 
     private func isIssue(_ entry: ActivityEntry) -> Bool {
-        if entry.kind == "gap" || entry.kind == "wifi-roamed" || entry.kind == "rule-cleared" { return false }
+        if entry.kind == "gap" || entry.kind == "wifi-roamed" || entry.kind == "rule-cleared"
+            || entry.kind == "repair" || entry.kind == "check" || entry.kind == "scan"
+            || entry.kind == "monitor-started" {
+            return false
+        }
         if let ruleID = entry.ruleID {
             let sev = coordinator.rulesCatalog.catalog?[ruleID]?.severity
             if sev == "info" { return false }
@@ -355,14 +372,17 @@ struct ActivityView: View {
         let calendar = Calendar.current
         var grouped: [Date: [ActivityEntry]] = [:]
         for entry in entries {
-            let startOfDay = calendar.startOfDay(for: entry.earliest)
+            let startOfDay = calendar.startOfDay(for: entry.latest)
             grouped[startOfDay, default: []].append(entry)
         }
         return grouped.keys.sorted(by: >).map { day in
             DayGroup(
                 id: day,
                 label: dayLabel(day),
-                entries: (grouped[day] ?? []).sorted { $0.earliest > $1.earliest }
+                entries: (grouped[day] ?? []).sorted {
+                    if $0.latest != $1.latest { return $0.latest > $1.latest }
+                    return $0.earliest > $1.earliest
+                }
             )
         }
     }

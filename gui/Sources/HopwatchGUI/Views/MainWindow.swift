@@ -279,10 +279,12 @@ struct MainWindow: View {
         // Activity's badge counts alerts already active right now — the
         // same `urgentActiveSorted` the dropdown's banner reads — never a stored
         // history, which doesn't exist until T13 builds it.
-        if section == .activity, !coordinator.alerts.urgentActiveSorted.isEmpty {
-            Label {
+        let isSelected = selection == section
+        Label {
+            if section == .activity, !coordinator.alerts.urgentActiveSorted.isEmpty {
                 HStack {
                     Text(section.label)
+                        .foregroundStyle(isSelected ? Theme.ColorToken.ink : Theme.ColorToken.ink.opacity(0.9))
                     Spacer()
                     Text("\(coordinator.alerts.urgentActiveSorted.count)")
                         .font(.caption2.weight(.bold))
@@ -291,11 +293,13 @@ struct MainWindow: View {
                         .background(.red, in: Capsule())
                         .foregroundStyle(.white)
                 }
-            } icon: {
-                Image(systemName: section.icon)
+            } else {
+                Text(section.label)
+                    .foregroundStyle(isSelected ? Theme.ColorToken.ink : Theme.ColorToken.ink.opacity(0.9))
             }
-        } else {
-            Label(section.label, systemImage: section.icon)
+        } icon: {
+            Image(systemName: section.icon)
+                .foregroundStyle(isSelected ? Theme.ColorToken.ink : Theme.ColorToken.muted)
         }
     }
 

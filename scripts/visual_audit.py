@@ -268,6 +268,8 @@ def main() -> int:
 
     out_dir = args.out.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    for stale_png in out_dir.glob("*.png"):
+        stale_png.unlink(missing_ok=True)
 
     print("=== Stage 1: CLI Monitor Simulation ===")
     cli_failures = run_cli_simulation()

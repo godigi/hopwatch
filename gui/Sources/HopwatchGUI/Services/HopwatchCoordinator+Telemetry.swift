@@ -176,6 +176,26 @@ extension HopwatchCoordinator {
         )
     }
 
+    /// Whether a rule is actively monitored by the live monitor stream (and
+    /// therefore should be cleared from saved-scan findings once it no longer
+    /// appears in `liveSample.status.rules`). Prefers the CLI's `scope` field
+    /// when the rules catalog is loaded; falls back to the known monitored set
+    /// during cold start.
+    nonisolated static func isMonitoredRule(_ ruleID: String, catalog: RulesCatalog?) -> Bool {
+        if let scope = catalog?[ruleID]?.scope {
+            return scope == "both" || scope == "monitor"
+        }
+        return ruleID == "SOCK-1" || ruleID == "CONN-1" || ruleID == "HOG-1"
+            || ruleID == "D1" || ruleID == "D7"
+            || ruleID == "L1" || ruleID == "L2"
+            || ruleID == "W1" || ruleID == "W2" || ruleID == "W4" || ruleID == "W6"
+            || ruleID == "BR-1" || ruleID == "TCP-1" || ruleID == "ICMP-1" || ruleID == "VPN-1"
+            || ruleID == "P1" || ruleID == "P2" || ruleID == "P3"
+            || ruleID.hasPrefix("G")
+            || ruleID == "N1" || ruleID == "N1c" || ruleID == "WJ-1"
+            || ruleID == "WF-1" || ruleID == "DH-3" || ruleID.hasPrefix("CP")
+    }
+
     var activeFiredRules: Set<String> {
         let liveRules = Set(liveSample?.status.rules ?? [])
         guard let snap = freshNetworkRunSnapshot else { return liveRules }
@@ -185,16 +205,7 @@ extension HopwatchCoordinator {
         let catalog = rulesCatalog.catalog
         var combined = liveRules
         for ruleID in snapRules {
-            let isMonitored: Bool
-            if let scope = catalog?[ruleID]?.scope {
-                isMonitored = (scope == "both" || scope == "monitor")
-            } else {
-                isMonitored = ruleID == "SOCK-1" || ruleID == "CONN-1" || ruleID == "HOG-1"
-                    || ruleID == "D1" || ruleID.hasPrefix("P") || ruleID.hasPrefix("G")
-                    || ruleID == "N1" || ruleID == "N1c" || ruleID == "WJ-1"
-                    || ruleID == "WF-1" || ruleID == "DH-3" || ruleID.hasPrefix("CP")
-            }
-            if !isMonitored {
+            if !Self.isMonitoredRule(ruleID, catalog: catalog) {
                 combined.insert(ruleID)
             }
         }

@@ -124,6 +124,8 @@ struct PingHeartbeatView: View {
             Text("Ping Heartbeat")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Theme.ColorToken.ink)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
 
             // Live Cadence Badge
             liveCadenceBadge
@@ -200,7 +202,9 @@ struct PingHeartbeatView: View {
             Text(badgeText)
                 .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Theme.ColorToken.muted)
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 4.5)
         .padding(.vertical, 1.5)
         .background(Theme.ColorToken.neutralWash)
@@ -224,12 +228,14 @@ struct PingHeartbeatView: View {
                 Text(heartbeat.target)
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.ColorToken.muted)
+                    .lineLimit(1)
                 if canToggleTarget {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: 7.5))
                         .foregroundStyle(Theme.ColorToken.muted.opacity(0.8))
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
             .background(Theme.ColorToken.neutralWash)

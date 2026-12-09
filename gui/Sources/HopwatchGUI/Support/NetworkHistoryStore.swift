@@ -270,7 +270,7 @@ enum NetworkHistoryStore {
                 } else if pct >= 70.0 {
                     reliabilityGrade = "Learning (Good)"
                 } else {
-                    reliabilityGrade = "Learning (Building)"
+                    reliabilityGrade = "Learning"
                 }
             } else {
                 if pct >= 95.0 {

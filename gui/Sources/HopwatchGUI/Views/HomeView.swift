@@ -732,23 +732,20 @@ struct HomeView: View {
     private var activeFindings: [DashboardFindingsPanel.FindingItem] {
         var items: [DashboardFindingsPanel.FindingItem] = []
 
+        let catalog = coordinator.rulesCatalog.catalog
+        let liveRules = coordinator.liveSample?.status.rules ?? []
+        let liveRuleSet = Set(liveRules)
+        var seenRuleIDs: Set<String> = []
+
         // From current network's latest diagnostic report. When live monitoring
         // is active, drop monitor-scoped rules that have since cleared live so
         // resolved outages don't linger, while preserving scan-only findings
         // (e.g. bufferbloat, path MTU, Wi-Fi channel interference).
         if let diags = currentRunResult?.snapshot.diagnosis {
-            let liveRules = Set(coordinator.liveSample?.status.rules ?? [])
             let hasLiveMonitor = coordinator.liveSample != nil
-            let catalog = coordinator.rulesCatalog.catalog
             for (idx, diag) in diags.enumerated() {
                 if hasLiveMonitor, let ruleID = diag.rule {
-                    let scope = catalog?[ruleID]?.scope
-                    let isMonitored = (scope == "both" || scope == "monitor")
-                        || (scope == nil && (ruleID == "SOCK-1" || ruleID == "CONN-1" || ruleID == "HOG-1"
-                            || ruleID == "D1" || ruleID.hasPrefix("P") || ruleID.hasPrefix("G")
-                            || ruleID == "N1" || ruleID == "N1c" || ruleID == "WJ-1"
-                            || ruleID == "WF-1" || ruleID == "DH-3" || ruleID.hasPrefix("CP")))
-                    if isMonitored && !liveRules.contains(ruleID) {
+                    if HopwatchCoordinator.isMonitoredRule(ruleID, catalog: catalog) && !liveRuleSet.contains(ruleID) {
                         continue
                     }
                 }
@@ -759,6 +756,7 @@ struct HomeView: View {
                 // `repairsAreCurrent` for why a stored report never gets any.
                 let repairs = coordinator.repairsAreCurrent(forRule: diag.rule)
                     ? (diag.repairs ?? []) : []
+                if let ruleID = diag.rule { seenRuleIDs.insert(ruleID) }
                 items.append(.init(
                     id: "diag-\(idx)-\(diag.summary)",
                     title: diag.summary,
@@ -773,6 +771,7 @@ struct HomeView: View {
 
         // Also incorporate any active alerts
         for alert in coordinator.alerts.activeSorted {
+            for r in alert.rules { seenRuleIDs.insert(r) }
             if !items.contains(where: { $0.title == alert.title }) {
                 let rank = alert.rules.map(coordinator.severityRank(forRuleID:)).max() ?? 0
                 let isWarn = rank >= 2
@@ -781,9 +780,34 @@ struct HomeView: View {
                     title: alert.title,
                     explanation: alert.body,
                     nextStep: "Run a full check to investigate root cause.",
-                    isWarning: isWarn
+                    isWarning: isWarn,
+                    ruleID: alert.rules.first
                 ))
             }
+        }
+
+        // Surface live monitor-detected issues (e.g. W4, L2, D1) that haven't yet
+        // crossed an alert dwell or produced a full-scan diagnosis, so Findings
+        // never contradicts a degraded Hero banner with "No active issues detected".
+        for ruleID in liveRules where !seenRuleIDs.contains(ruleID) {
+            let rule = catalog?[ruleID]
+            if let sev = rule?.severity, sev == "info", ruleID != "AV-2" {
+                continue
+            }
+            let fallback = PlainEnglishTranslator.translate(ruleId: ruleID)
+            let title = rule?.title ?? fallback.title
+            let explanation = rule?.blurb ?? fallback.explanation
+            let advice = rule?.fix ?? rule?.fixAway ?? fallback.action
+            let isWarn = rule.map { $0.severity == "warn" || $0.severity == "critical" } ?? true
+            seenRuleIDs.insert(ruleID)
+            items.append(.init(
+                id: "live-\(ruleID)",
+                title: title,
+                explanation: explanation,
+                nextStep: advice,
+                isWarning: isWarn,
+                ruleID: ruleID
+            ))
         }
 
         return items
@@ -1113,10 +1137,10 @@ struct HomeView: View {
         let speedUp = snap?.speedtest?.upMbps ?? coordinator.currentSpeedTest?.speed.upMbps
         let speedText: String = {
             if let d = speedDown, let u = speedUp {
-                return String(format: "↓ %.0f · ↑ %.0f Mbps", d, u)
+                return String(format: "↓\u{00A0}%.0f · ↑\u{00A0}%.0f\u{00A0}Mbps", d, u)
             }
             if let d = speedDown {
-                return String(format: "↓ %.0f Mbps", d)
+                return String(format: "↓\u{00A0}%.0f\u{00A0}Mbps", d)
             }
             return "Skipped in this check"
         }()
@@ -1130,10 +1154,10 @@ struct HomeView: View {
         }()
         let speedUsual: String = {
             if let d = mem?.typicalDownMbps, let u = mem?.typicalUpMbps {
-                return String(format: "↓ %.0f · ↑ %.0f Mbps", d, u)
+                return String(format: "↓\u{00A0}%.0f · ↑\u{00A0}%.0f\u{00A0}Mbps", d, u)
             }
             if let d = mem?.typicalDownMbps {
-                return String(format: "↓ %.0f Mbps", d)
+                return String(format: "↓\u{00A0}%.0f\u{00A0}Mbps", d)
             }
             return "—"
         }()
