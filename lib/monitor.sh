@@ -1067,7 +1067,7 @@ _mon_probe_public() {
       [ -n "$dhcp_dns" ] || dhcp_dns="$MON_GATEWAY"
       local resolved_ip=""
       if [ -n "$dhcp_dns" ] && type dig >/dev/null 2>&1; then
-        resolved_ip="$(dig @"$dhcp_dns" +short +time=1 "$CAPTIVE_CANARY_HOST" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+        resolved_ip="$(with_timeout 3 dig @"$dhcp_dns" +short +time=1 +tries=1 "$CAPTIVE_CANARY_HOST" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
       fi
       if [ -n "$resolved_ip" ]; then
         local fb_raw fb_body fb_meta fb_code fb_url

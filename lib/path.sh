@@ -111,6 +111,7 @@ path_parse_network_extensions() {
     }
     !in_net { next }
     /^enabled[[:space:]]+active/ { next }        # the column header
+    /\[(terminated|uninstalled)/ { next }        # already removed, waiting for reboot
     {
       # Fields: [enabled] [active] teamID bundleID (version) name [state].
       # The bundle ID is the field immediately before the parenthesised

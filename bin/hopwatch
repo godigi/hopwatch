@@ -511,10 +511,10 @@ Just one check:
 
 Repairs (the only thing here that changes anything, and only when you ask):
   --repair=ID              run one repair: quit-app, restart-mac,
-                           open-sign-in or reconnect-wifi. Nothing runs
-                           unless you ask for it; no scan, timer or alert
-                           ever starts one (the one opt-in exception, the
-                           app's automatic Wi-Fi reconnect, runs only
+                           open-sign-in, reconnect-wifi, or restart-lookups.
+                           Nothing runs unless you ask for it; no scan, timer
+                           or alert ever starts one (the one opt-in exception,
+                           the app's automatic Wi-Fi reconnect, runs only
                            reconnect-wifi).
                              --repair-param KEY=VALUE   a parameter, repeatable
                                 (quit-app takes bundle_id=<app's bundle id>)
@@ -559,9 +559,6 @@ Modes (exit after running, don't run the normal check battery):
                              --monitor-medium-interval SEC    (default 60)
                              --monitor-slow-interval SEC      (default 300)
                              --monitor-count N   emit N samples then exit
-  --install-recorder       install a launchd plist that runs hopwatch --monitor
-                           and logs outages to ~/hopwatch/events.jsonl.
-  --uninstall-recorder     remove the recorder launchd plist.
   --install-watcher        (legacy) install a launchd plist that runs hopwatch
                            every 15 min in the background.
   --uninstall-watcher      remove the launchd plist.
@@ -709,6 +706,7 @@ if [ "$WATCH" -eq 1 ]; then
   esac
 fi
 if [ "$EVENTS" -eq 1 ]; then
+  _require_python3 || exit 3
   # Reading the journal is deliberately *not* judging it. The one number
   # exported here is not a verdict: it is how long a freshly restarted
   # monitor may take to re-report a fault that was already there, which
