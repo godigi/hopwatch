@@ -378,6 +378,11 @@ final class PingHeartbeat: @unchecked Sendable {
                         source.cancel()
                         break
                     } else {
+                        let err = errno
+                        if err == EINTR { continue }
+                        if err != EAGAIN && err != EWOULDBLOCK {
+                            source.cancel()
+                        }
                         break
                     }
                 }

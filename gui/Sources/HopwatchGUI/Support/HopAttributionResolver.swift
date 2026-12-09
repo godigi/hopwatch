@@ -390,7 +390,11 @@ public enum HopAttributionResolver {
 
     static func resolve(snapshot: RunSnapshot, fallbackRSSI: Int? = nil, recentRoamed: Bool = false) -> Result {
         let rules = snapshot.diagnosis.compactMap(\.rule)
+        let ifaceType = snapshot.interfaceInfo.type?.lowercased()
         let isWifi = snapshot.wifi != nil
+            || ifaceType == "wifi"
+            || ifaceType == "wi-fi"
+            || (snapshot.network.id?.hasPrefix("wifi:") ?? false)
         var res = resolve(
             rules: rules,
             isWifi: isWifi,

@@ -723,6 +723,11 @@ private final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unche
             try? FileManager.default.removeItem(at: location)
             return
         }
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            try? FileManager.default.removeItem(at: location)
+            cont.resume(throwing: URLError(.badServerResponse))
+            return
+        }
         let tempTarget = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         do {
             try FileManager.default.moveItem(at: location, to: tempTarget)
@@ -746,8 +751,8 @@ private final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unche
         self.downloadTask = nil
         self.session = nil
         lock.unlock()
-        if let error, let cont {
-            cont.resume(throwing: error)
+        if let cont {
+            cont.resume(throwing: error ?? URLError(.badServerResponse))
         }
     }
 }

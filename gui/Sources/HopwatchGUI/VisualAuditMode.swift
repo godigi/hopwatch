@@ -1042,7 +1042,7 @@ enum VisualAuditMode {
           "run_mode": "full",
           "interface": { "name": "en0", "type": "wifi", "ip": "192.168.1.42" },
           "network": { "id": "\(simNetworkID)", "ssid": "\(simNetworkName)" },
-          "wifi": { "ssid": "\(simNetworkName)", "rssi": -58, "noise": -92, "snr": 34, "band": "5 GHz", "channel": "44", "phy": "802.11ax", "tx_rate": 866 },
+          "wifi": { "ssid": "\(simNetworkName)", "rssi": -58, "noise": -92, "snr": 34, "band": "5 GHz", "channel": "44", "phy": "802.11ax", "tx_rate": "866" },
           "gateway": { "ip": "192.168.1.1", "rtt_avg_ms": 5.2, "rtt_jitter_ms": 1.1, "loss_pct": 0.0 },
           "internet_latency": { "targets": ["1.1.1.1", "8.8.8.8"], "rtt_avg_ms": 18.4, "rtt_jitter_ms": 1.6, "loss_pct": 0.0, "loss_pct_alt": 0.0 },
           "public": { "ip": "118.69.120.44", "isp": "Viettel Corporation", "country": "VN" },
@@ -1132,6 +1132,7 @@ enum VisualAuditMode {
             return [
                 ("decoded full RunSnapshot version matches", sampleSnapshot.version == AppVersion.display),
                 ("decoded sample includes speedtest & wifi_scan", sampleSnapshot.speedtest?.downMbps == 425.0 && sampleSnapshot.wifiScan?.neighbourCount == 3),
+                ("decoded sample wifi & hop attribution identify Wi-Fi (not Ethernet)", sampleSnapshot.wifi?.txRate == "866" && !HopAttributionResolver.resolve(snapshot: sampleSnapshot).isWired),
             ]
         }
 

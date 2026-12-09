@@ -247,4 +247,49 @@ import Testing
         #expect(rowC.isWarning)
         #expect(!rowC.isGood)
     }
+
+    // MARK: - RunSnapshot.WiFi numeric tx_rate & HopAttributionResolver Wi-Fi detection
+
+    @Test func runSnapshotWiFiDecodesNumericTxRateAndIdentifiesWiFiWithoutWiFiBlock() throws {
+        let numericJSON = """
+        {
+          "interface": {"name": "en0", "type": "wifi", "ip": "192.168.1.42"},
+          "wifi": {"ssid": "HomeWiFi", "rssi": -58, "channel": "44", "tx_rate": 866},
+          "diagnosis": []
+        }
+        """.data(using: .utf8)!
+        let snap1 = try JSONDecoder().decode(RunSnapshot.self, from: numericJSON)
+        #expect(snap1.wifi?.txRate == "866")
+        #expect(!HopAttributionResolver.resolve(snapshot: snap1).isWired)
+
+        let minimalWiFiJSON = """
+        {
+          "interface": {"name": "en0", "type": "wifi", "ip": "192.168.1.42"},
+          "network": {"id": "wifi:mac=aa:bb:cc:dd:ee:ff"},
+          "diagnosis": []
+        }
+        """.data(using: .utf8)!
+        let snap2 = try JSONDecoder().decode(RunSnapshot.self, from: minimalWiFiJSON)
+        #expect(snap2.wifi == nil)
+        #expect(!HopAttributionResolver.resolve(snapshot: snap2).isWired)
+    }
+
+    // MARK: - Coordinator linkIsWiFi honors wifi-off offline reason
+
+    @Test @MainActor func coordinatorLinkIsWiFiRemainsTrueWhenOfflineReasonIsWiFiOff() throws {
+        let coordinator = HopwatchCoordinator()
+        let freshTS = ISO8601DateFormatter().string(from: Date())
+        let sampleJSON = """
+        {
+          "schema": 2,
+          "ts": "\(freshTS)",
+          "link": {"up": false, "type": "wired", "offline": {"reason": "wifi-off"}},
+          "status": {"severity": "critical", "rules": ["N1", "WF-1"]}
+        }
+        """.data(using: .utf8)!
+        let sample = try JSONDecoder().decode(MonitorSample.self, from: sampleJSON)
+        coordinator.monitor.adoptGallerySample(sample)
+        #expect(coordinator.linkIsDown)
+        #expect(coordinator.linkIsWiFi)
+    }
 }

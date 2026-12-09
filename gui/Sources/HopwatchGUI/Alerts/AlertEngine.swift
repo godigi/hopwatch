@@ -401,7 +401,8 @@ final class AlertEngine {
     /// alert's holding text with the CLI's own prose.
     func evaluate(run: RunSnapshot) {
         let now = self.now()
-        let networkKey = run.network.id ?? "unknown"
+        let rawNet = run.network.id ?? "unknown"
+        let networkKey = NetworkIdentity.canonical(rawNet) ?? rawNet
         let firedRules = Set(run.diagnosis.compactMap(\.rule))
 
         for def in AlertDefinition.scanAlerts {

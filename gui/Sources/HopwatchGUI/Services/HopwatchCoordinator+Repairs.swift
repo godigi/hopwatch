@@ -148,7 +148,7 @@ extension HopwatchCoordinator {
         let internetHealthy = (liveSample?.internet.rttAvgMs ?? monitor.latest?.internet.rttAvgMs) != nil
             || liveSample?.publicInfo.ip != nil || monitor.latest?.publicInfo.ip != nil
             || liveSample?.tcp.anyOk == true || monitor.latest?.tcp.anyOk == true
-        if internetHealthy && (liveSample?.internet.rttAvgMs != nil || monitor.latest?.internet.rttAvgMs != nil || liveSample?.tcp.anyOk == true) {
+        if internetHealthy {
             return false
         }
         if let id = monitor.latest?.network.historyJoinID, Defaults.portalNetworks.contains(id) {
@@ -218,7 +218,13 @@ extension HopwatchCoordinator {
         let cnaPath = "/System/Library/CoreServices/Captive Network Assistant.app"
         if FileManager.default.fileExists(atPath: cnaPath) {
             let cnaURL = URL(fileURLWithPath: cnaPath)
-            NSWorkspace.shared.openApplication(at: cnaURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+            NSWorkspace.shared.openApplication(at: cnaURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                if error != nil, let fallback = URL(string: "http://captive.apple.com/hotspot-detect.html") {
+                    DispatchQueue.main.async {
+                        NSWorkspace.shared.open(fallback)
+                    }
+                }
+            }
             eventLog.record(kind: "repair", summary: "Launched Captive Network Assistant", ruleID: "CP-1",
                             network: monitor.latest?.network.id)
             return
@@ -283,8 +289,16 @@ extension HopwatchCoordinator {
                 let hupCmd = "/usr/bin/killall -HUP mDNSResponder"
                 let source = "do shell script \"\(flushCmd) && \(hupCmd)\" with administrator privileges"
                 var errorInfo: NSDictionary?
-                let script = NSAppleScript(source: source)
-                _ = script?.executeAndReturnError(&errorInfo)
+                guard let script = NSAppleScript(source: source) else {
+                    return NetdiagRunner.RepairResult(
+                        id: id,
+                        ok: false,
+                        dryRun: false,
+                        ran: [flushCmd, hupCmd],
+                        message: "Could not prepare macOS DNS reset prompt. Toggle Wi-Fi off and on, or restart this Mac."
+                    )
+                }
+                _ = script.executeAndReturnError(&errorInfo)
                 if let errorInfo {
                     let code = errorInfo[NSAppleScript.errorNumber] as? Int
                     let msg = errorInfo[NSAppleScript.errorMessage] as? String

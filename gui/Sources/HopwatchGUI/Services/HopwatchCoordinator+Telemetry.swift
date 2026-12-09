@@ -230,7 +230,16 @@ extension HopwatchCoordinator {
     }
 
     var linkIsWiFi: Bool {
-        if linkIsDown { return CWWiFiClient.shared().interface()?.powerOn() ?? true }
+        if linkIsDown {
+            if let reason = monitor.latest?.link.offline?.reason,
+               reason == "wifi-off" || reason == "wifi-not-joined" || reason == "wifi-no-address" {
+                return true
+            }
+            if let type = monitor.latest?.link.type?.lowercased(), type == "wifi" {
+                return true
+            }
+            return CWWiFiClient.shared().interface()?.powerOn() ?? true
+        }
         return monitor.latest?.link.isWiFi ?? true
     }
 

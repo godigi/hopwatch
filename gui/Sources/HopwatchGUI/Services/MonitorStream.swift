@@ -273,17 +273,7 @@ final class MonitorStream {
             fast = Defaults.fastInterval
         }
         let degraded = burstInterval ?? Defaults.degradedInterval
-        let home = URL(fileURLWithPath: NSHomeDirectory())
-        let hopwatchDir = home.appendingPathComponent("hopwatch")
-        let netdiagDir = home.appendingPathComponent("net-diag")
-        let journalDir: URL
-        if FileManager.default.fileExists(atPath: hopwatchDir.path) {
-            journalDir = hopwatchDir
-        } else if FileManager.default.fileExists(atPath: netdiagDir.path) {
-            journalDir = netdiagDir
-        } else {
-            journalDir = hopwatchDir
-        }
+        let journalDir = StoreDiskCache.resolveLogDirectory()
         if binaryOverrideForTesting == nil {
             try? FileManager.default.createDirectory(at: journalDir, withIntermediateDirectories: true)
         }
