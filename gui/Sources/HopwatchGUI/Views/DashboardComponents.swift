@@ -1848,6 +1848,7 @@ struct DashboardCheckTable: View {
                                     Text(sub)
                                         .font(.system(size: 9))
                                         .foregroundStyle(Theme.ColorToken.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
 
@@ -1856,6 +1857,8 @@ struct DashboardCheckTable: View {
                             if let badge = row.badge {
                                 Text(badge.label)
                                     .font(.system(size: 9, weight: .semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .foregroundStyle(badge.tone.foreground)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2.5)

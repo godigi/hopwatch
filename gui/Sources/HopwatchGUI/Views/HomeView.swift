@@ -810,6 +810,20 @@ struct HomeView: View {
             ))
         }
 
+        // When live telemetry degrades everyday activities (e.g. residual 10%
+        // rolling-window loss or high jitter) without a CLI rule firing, keep
+        // Findings aligned with the degraded Hero banner instead of claiming
+        // "No active issues detected".
+        if items.isEmpty, let deg = coordinator.currentDegradedExperience {
+            items.append(.init(
+                id: "live-degraded-\(deg.headline)",
+                title: deg.headline,
+                explanation: deg.subtitle,
+                nextStep: "Keep watching as the window settles, or run a full check to isolate the affected hop.",
+                isWarning: true
+            ))
+        }
+
         return items
     }
 
