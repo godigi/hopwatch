@@ -515,6 +515,7 @@ struct MenuHeaderView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Settings")
+                .accessibilityLabel("Open Settings")
             }
         }
         .padding(.horizontal, 20)

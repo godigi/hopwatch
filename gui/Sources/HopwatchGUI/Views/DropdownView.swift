@@ -159,6 +159,7 @@ struct DropdownView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Dismiss")
+                .accessibilityLabel("Dismiss location reminder")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -864,6 +865,7 @@ struct DropdownView: View {
         if linkDown { return NoLinkCopy.nodeDetail }
         if isMonitoringPaused { return "Paused" }
         if coordinator.latestSampleIsStale { return StaleSampleCopy.unknownValue }
+        if isCaptivePortalActive { return "Sign-in required" }
         guard coordinator.liveSample?.internet.lossPct != nil else {
             return coordinator.liveSample?.tcp.anyOk == true ? "Web reachable" : "Checking…"
         }

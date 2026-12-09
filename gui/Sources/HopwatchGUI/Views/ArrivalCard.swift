@@ -156,7 +156,7 @@ struct ArrivalCard: View {
                 }
 
                 if isCaptivePortal {
-                    Button("Open Login Page") {
+                    Button("Open Sign-In Page") {
                         if let onOpenLoginPage {
                             onOpenLoginPage()
                         } else if let url = URL(string: "http://captive.apple.com/hotspot-detect.html") {
