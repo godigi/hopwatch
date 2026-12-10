@@ -225,4 +225,107 @@ struct UpdateCheckerTests {
         #expect(checker.availableRelease == nil)
         #expect(Defaults.skippedUpdateVersion == "2.2.0")
     }
+
+    // MARK: - SHA-256 Checksum & Signing-Identity Verification (F4)
+
+    @Test("SHA256SUMS manifest parser handles standard, binary-star, and path-prefixed entries")
+    func sha256ManifestParsing() {
+        let manifest = """
+        # Hopwatch release checksums
+        5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  Hopwatch-1.26.0.zip
+        ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789 *gui/build/Hopwatch.dmg
+        not-a-valid-hash  ignored.zip
+        """
+        let parsed = UpdateChecker.parseSHA256Manifest(manifest)
+        #expect(parsed.count == 2)
+        #expect(parsed["Hopwatch-1.26.0.zip"] == "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03")
+        #expect(parsed["Hopwatch.dmg"] == "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+    }
+
+    @Test("archive checksum verification passes on exact match, rejects tampering, and skips missing manifest")
+    func archiveChecksumVerification() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hopwatch-sha256-test-\(UUID().uuidString).zip")
+        try Data("hello\n".utf8).write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let knownDigest = "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+        #expect(try UpdateChecker.sha256Hex(ofFileAt: tmp) == knownDigest)
+
+        // Exact match (case-insensitive) succeeds
+        let matchingManifest = "\(knownDigest.uppercased())  Hopwatch-1.26.0.zip\n"
+        try UpdateChecker.verifyArchiveChecksum(
+            fileURL: tmp,
+            assetName: "Hopwatch-1.26.0.zip",
+            manifestText: matchingManifest
+        )
+
+        // Legacy release with no SHA256SUMS.txt degrades gracefully
+        try UpdateChecker.verifyArchiveChecksum(
+            fileURL: tmp,
+            assetName: "Hopwatch-1.26.0.zip",
+            manifestText: nil
+        )
+
+        // Mismatched hash throws checksumMismatch
+        let tamperedManifest = String(repeating: "0", count: 64) + "  Hopwatch-1.26.0.zip\n"
+        #expect(throws: UpdateChecker.UpdateVerificationError.checksumMismatch(
+            asset: "Hopwatch-1.26.0.zip",
+            expected: String(repeating: "0", count: 64),
+            actual: knownDigest
+        )) {
+            try UpdateChecker.verifyArchiveChecksum(
+                fileURL: tmp,
+                assetName: "Hopwatch-1.26.0.zip",
+                manifestText: tamperedManifest
+            )
+        }
+    }
+
+    @Test("signing identity parser and pinning rules enforce Team ID and prevent ad-hoc downgrade")
+    func signingIdentityParsingAndPinning() {
+        let devIDOutput = """
+        Executable=/Applications/Hopwatch.app/Contents/MacOS/HopwatchGUI
+        Identifier=com.godigi.hopwatch
+        Authority=Developer ID Application: GoDigi LLC (TEAM123456)
+        Authority=Developer ID Certification Authority
+        Authority=Apple Root CA
+        TeamIdentifier=TEAM123456
+        """
+        let devID = UpdateChecker.parseSigningIdentity(fromCodesignOutput: devIDOutput)
+        #expect(devID.teamIdentifier == "TEAM123456")
+        #expect(devID.authorities.first == "Developer ID Application: GoDigi LLC (TEAM123456)")
+        #expect(devID.isDeveloperSigned)
+
+        let adHocOutput = """
+        Executable=/tmp/Hopwatch.app/Contents/MacOS/HopwatchGUI
+        Identifier=com.godigi.hopwatch
+        Signature=adhoc
+        TeamIdentifier=not set
+        """
+        let adHoc = UpdateChecker.parseSigningIdentity(fromCodesignOutput: adHocOutput)
+        #expect(adHoc.teamIdentifier == nil)
+        #expect(adHoc.authorities.isEmpty)
+        #expect(!adHoc.isDeveloperSigned)
+
+        let otherTeam = UpdateChecker.SigningIdentity(teamIdentifier: "EVIL999999", authorities: ["Developer ID Application: Other"])
+        let localCert = UpdateChecker.SigningIdentity(teamIdentifier: nil, authorities: ["Hopwatch Local Dev"])
+        let otherLocalCert = UpdateChecker.SigningIdentity(teamIdentifier: nil, authorities: ["Untrusted Self Signed"])
+
+        // Same Team ID passes; different Team ID or ad-hoc downgrade is rejected
+        #expect(UpdateChecker.signingIdentityMatches(current: devID, candidate: devID))
+        #expect(!UpdateChecker.signingIdentityMatches(current: devID, candidate: otherTeam))
+        #expect(!UpdateChecker.signingIdentityMatches(current: devID, candidate: adHoc))
+        #expect(!UpdateChecker.signingIdentityMatches(current: devID, candidate: localCert))
+
+        // Local self-signed cert accepts matching cert or upgrade to a real Team-signed release, rejects unknown certs
+        #expect(UpdateChecker.signingIdentityMatches(current: localCert, candidate: localCert))
+        #expect(UpdateChecker.signingIdentityMatches(current: localCert, candidate: devID))
+        #expect(!UpdateChecker.signingIdentityMatches(current: localCert, candidate: otherLocalCert))
+        #expect(!UpdateChecker.signingIdentityMatches(current: localCert, candidate: adHoc))
+
+        // Ad-hoc build accepts validly signed updates
+        #expect(UpdateChecker.signingIdentityMatches(current: adHoc, candidate: devID))
+        #expect(UpdateChecker.signingIdentityMatches(current: adHoc, candidate: adHoc))
+    }
 }

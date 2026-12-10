@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SwiftUI
 import os.log
 
@@ -238,7 +239,11 @@ final class UpdateChecker {
         guard !isDownloading, !isPreloaded, preloadTask == nil else { return }
         let asset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") })
             ?? release.assets.first(where: { $0.isInstallableArchive })
-        guard let downloadURL = asset?.browserDownloadUrl else { return }
+        guard let asset else { return }
+        let downloadURL = asset.browserDownloadUrl
+        let checksumAsset = release.assets.first(where: {
+            $0.name.caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame
+        })
 
         let targetVersion = release.cleanVersion
         preloadingVersion = targetVersion
@@ -259,7 +264,7 @@ final class UpdateChecker {
                 let dl = try await downloader.download(from: downloadURL) { _ in }
                 downloadedURL = dl
                 try Task.checkCancellation()
-                guard let ext = Self.archiveExtension(forAssetNamed: asset?.name) else {
+                guard let ext = Self.archiveExtension(forAssetNamed: asset.name) else {
                     try? FileManager.default.removeItem(at: dl)
                     try? FileManager.default.removeItem(at: tempDir)
                     return
@@ -267,6 +272,9 @@ final class UpdateChecker {
                 let archivePath = tempDir.appendingPathComponent("update.\(ext)")
                 try FileManager.default.moveItem(at: dl, to: archivePath)
                 downloadedURL = nil
+
+                let manifestText = try await Self.fetchChecksumManifest(from: checksumAsset?.browserDownloadUrl)
+                try Self.verifyArchiveChecksum(fileURL: archivePath, assetName: asset.name, manifestText: manifestText)
 
                 let extractDir = tempDir.appendingPathComponent("Extracted")
                 try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
@@ -297,11 +305,12 @@ final class UpdateChecker {
 
                 try Task.checkCancellation()
                 if let appPath, self.availableRelease?.cleanVersion == targetVersion {
+                    try await Self.verifyAppBundle(at: appPath, againstCurrentBundle: Bundle.main.bundleURL)
                     self.preloadedAppPath = appPath
                     self.preloadedVersion = targetVersion
                     self.isPreloaded = true
                     self.statusMessage = "v\(targetVersion) ready to install"
-                    self.log.notice("Update v\(targetVersion) preloaded and ready to install.")
+                    self.log.notice("Update v\(targetVersion) preloaded, verified, and ready to install.")
                 } else {
                     try? FileManager.default.removeItem(at: tempDir)
                     if self.preloadTempDir == tempDir { self.preloadTempDir = nil }
@@ -339,11 +348,15 @@ final class UpdateChecker {
         // Look for installable asset (preferring direct .zip archive, falling back to .dmg)
         let asset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") })
             ?? release.assets.first(where: { $0.isInstallableArchive })
-        guard let downloadURL = asset?.browserDownloadUrl else {
+        guard let asset else {
             // No direct archive asset attached: open release page directly
             openReleasePage()
             return
         }
+        let downloadURL = asset.browserDownloadUrl
+        let checksumAsset = release.assets.first(where: {
+            $0.name.caseInsensitiveCompare("SHA256SUMS.txt") == .orderedSame
+        })
 
         guard !isDownloading else { return }
         installGeneration &+= 1
@@ -377,14 +390,14 @@ final class UpdateChecker {
                 downloadedURL = dl
                 try Task.checkCancellation()
 
-                self.downloadProgress = 0.9
-                self.statusMessage = "Extracting update…"
+                self.downloadProgress = 0.88
+                self.statusMessage = "Verifying download…"
 
                 // The asset name comes from the release JSON and is attacker-
                 // influenced if the release were ever tampered with: a name
                 // like "../../x.zip" would have walked out of the temp
                 // directory. Only the extension is used; the file name is ours.
-                guard let ext = Self.archiveExtension(forAssetNamed: asset?.name) else {
+                guard let ext = Self.archiveExtension(forAssetNamed: asset.name) else {
                     if let dl = downloadedURL { try? FileManager.default.removeItem(at: dl) }
                     try? FileManager.default.removeItem(at: tempDir)
                     if self.installGeneration == gen {
@@ -395,6 +408,12 @@ final class UpdateChecker {
                 let archivePath = tempDir.appendingPathComponent("update.\(ext)")
                 try FileManager.default.moveItem(at: dl, to: archivePath)
                 downloadedURL = nil
+
+                let manifestText = try await Self.fetchChecksumManifest(from: checksumAsset?.browserDownloadUrl)
+                try Self.verifyArchiveChecksum(fileURL: archivePath, assetName: asset.name, manifestText: manifestText)
+
+                self.downloadProgress = 0.92
+                self.statusMessage = "Extracting update…"
 
                 // Unpack archive
                 let extractDir = tempDir.appendingPathComponent("Extracted")
@@ -433,6 +452,9 @@ final class UpdateChecker {
                 try Task.checkCancellation()
 
                 if let appPath {
+                    self.downloadProgress = 0.97
+                    self.statusMessage = "Verifying signature…"
+                    try await Self.verifyAppBundle(at: appPath, againstCurrentBundle: Bundle.main.bundleURL)
                     self.downloadProgress = 1.0
                     self.statusMessage = "Relaunching…"
                     self.replaceAndRelaunch(withAppAt: appPath)
@@ -448,6 +470,14 @@ final class UpdateChecker {
                 if let dl = downloadedURL { try? FileManager.default.removeItem(at: dl) }
                 try? FileManager.default.removeItem(at: tempDir)
                 self.log.debug("Update download/install cancelled by user")
+            } catch let verificationError as UpdateVerificationError {
+                if let dl = downloadedURL { try? FileManager.default.removeItem(at: dl) }
+                try? FileManager.default.removeItem(at: tempDir)
+                self.log.error("Update verification failed: \(verificationError.localizedDescription, privacy: .public)")
+                if self.installGeneration == gen {
+                    self.errorMessage = verificationError.localizedDescription
+                    self.statusMessage = "Verification failed"
+                }
             } catch {
                 if let dl = downloadedURL { try? FileManager.default.removeItem(at: dl) }
                 try? FileManager.default.removeItem(at: tempDir)
@@ -468,6 +498,217 @@ final class UpdateChecker {
         if lower.hasSuffix(".zip") { return "zip" }
         if lower.hasSuffix(".dmg") { return "dmg" }
         return nil
+    }
+
+    // MARK: - Cryptographic Integrity & Signing-Identity Verification (F4)
+
+    enum UpdateVerificationError: LocalizedError, Equatable {
+        case checksumMismatch(asset: String, expected: String, actual: String)
+        case invalidCodeSignature(reason: String)
+        case signingIdentityMismatch(expected: String, actual: String)
+
+        var errorDescription: String? {
+            switch self {
+            case .checksumMismatch(let asset, _, _):
+                return "Downloaded \(asset) failed SHA-256 verification. Update cancelled for your safety."
+            case .invalidCodeSignature:
+                return "Downloaded app bundle failed macOS code-signature verification. Update cancelled."
+            case .signingIdentityMismatch(let expected, let actual):
+                return "Downloaded app signing identity (\(actual)) does not match this app (\(expected)). Update cancelled."
+            }
+        }
+    }
+
+    struct SigningIdentity: Equatable, Sendable {
+        let teamIdentifier: String?
+        let authorities: [String]
+
+        var isDeveloperSigned: Bool { teamIdentifier != nil }
+
+        var displayDescription: String {
+            if let teamIdentifier {
+                return "Team \(teamIdentifier)"
+            }
+            if let firstAuthority = authorities.first {
+                return firstAuthority
+            }
+            return "ad-hoc"
+        }
+    }
+
+    /// Parses a standard `shasum -a 256` manifest (`<64-hex>  <filename>` or `<64-hex> *<filename>`)
+    /// into a dictionary keyed by filename basename with lowercased 64-char hex digests.
+    nonisolated static func parseSHA256Manifest(_ text: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            let parts = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count == 2 else { continue }
+            let digest = String(parts[0]).lowercased()
+            guard digest.count == 64, digest.allSatisfy({ $0.isHexDigit }) else { continue }
+            var name = String(parts[1]).trimmingCharacters(in: .whitespaces)
+            if name.hasPrefix("*") {
+                name.removeFirst()
+            }
+            let basename = (name as NSString).lastPathComponent
+            guard !basename.isEmpty else { continue }
+            result[basename] = digest
+        }
+        return result
+    }
+
+    /// Computes a streaming SHA-256 hex digest of a file on disk without loading it into memory.
+    nonisolated static func sha256Hex(ofFileAt url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while autoreleasepool(invoking: {
+            let chunk = handle.readData(ofLength: 65_536)
+            if chunk.isEmpty { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Verifies `fileURL` against `SHA256SUMS.txt` when the release includes a manifest
+    /// covering `assetName`. Gracefully skips verification for legacy releases that predate
+    /// `SHA256SUMS.txt`.
+    nonisolated static func verifyArchiveChecksum(
+        fileURL: URL,
+        assetName: String,
+        manifestText: String?
+    ) throws {
+        guard let manifestText else { return }
+        let manifest = parseSHA256Manifest(manifestText)
+        let basename = (assetName as NSString).lastPathComponent
+        guard let expected = manifest[basename] ?? manifest[assetName] else { return }
+        let actual = try sha256Hex(ofFileAt: fileURL)
+        guard actual == expected else {
+            throw UpdateVerificationError.checksumMismatch(
+                asset: basename,
+                expected: expected,
+                actual: actual
+            )
+        }
+    }
+
+    /// Downloads `SHA256SUMS.txt` when attached to a release. Returns `nil` when no manifest asset exists.
+    nonisolated private static func fetchChecksumManifest(from url: URL?) async throws -> String? {
+        guard let url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Parses `TeamIdentifier=` and `Authority=` lines from `codesign -dv --verbose=4` output.
+    nonisolated static func parseSigningIdentity(fromCodesignOutput text: String) -> SigningIdentity {
+        var teamID: String?
+        var authorities: [String] = []
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("TeamIdentifier=") {
+                let value = String(line.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespaces)
+                if !value.isEmpty && value.lowercased() != "not set" {
+                    teamID = value
+                }
+            } else if line.hasPrefix("Authority=") {
+                let value = String(line.dropFirst("Authority=".count)).trimmingCharacters(in: .whitespaces)
+                if !value.isEmpty {
+                    authorities.append(value)
+                }
+            }
+        }
+        return SigningIdentity(teamIdentifier: teamID, authorities: authorities)
+    }
+
+    /// Determines whether an update candidate's signing identity is allowed to replace
+    /// the currently running bundle.
+    ///
+    /// - If the running app is signed with an Apple Team ID (Developer ID / Apple Development),
+    ///   the candidate MUST carry the exact same Team ID (blocking tampering and ad-hoc downgrades).
+    /// - If the running app uses a local self-signed certificate (authority with no Team ID),
+    ///   the candidate must match that authority or upgrade to a Team-signed release.
+    /// - If the running app is ad-hoc signed, any validly signed candidate is accepted.
+    nonisolated static func signingIdentityMatches(
+        current: SigningIdentity,
+        candidate: SigningIdentity
+    ) -> Bool {
+        if let currentTeam = current.teamIdentifier {
+            return candidate.teamIdentifier == currentTeam
+        }
+        if let currentAuthority = current.authorities.first {
+            if candidate.teamIdentifier != nil {
+                return true
+            }
+            return candidate.authorities.first == currentAuthority
+        }
+        return true
+    }
+
+    /// Verifies the extracted `.app` bundle's strict macOS code signature and pins its
+    /// signing identity against the currently running `.app` bundle.
+    nonisolated static func verifyAppBundle(
+        at candidateAppPath: String,
+        againstCurrentBundle currentBundleURL: URL
+    ) async throws {
+        do {
+            try await runTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidateAppPath])
+        } catch {
+            throw UpdateVerificationError.invalidCodeSignature(reason: error.localizedDescription)
+        }
+
+        guard currentBundleURL.pathExtension == "app" else { return }
+        guard let currentOutput = try? await runToolCapturingOutput(
+            "/usr/bin/codesign", ["-dv", "--verbose=4", currentBundleURL.path]
+        ) else {
+            return
+        }
+        let candidateOutput = try await runToolCapturingOutput(
+            "/usr/bin/codesign", ["-dv", "--verbose=4", candidateAppPath]
+        )
+        let currentIdentity = parseSigningIdentity(fromCodesignOutput: currentOutput)
+        let candidateIdentity = parseSigningIdentity(fromCodesignOutput: candidateOutput)
+        guard signingIdentityMatches(current: currentIdentity, candidate: candidateIdentity) else {
+            throw UpdateVerificationError.signingIdentityMismatch(
+                expected: currentIdentity.displayDescription,
+                actual: candidateIdentity.displayDescription
+            )
+        }
+    }
+
+    /// Runs a system tool and returns its combined stdout + stderr output.
+    nonisolated static func runToolCapturingOutput(_ path: String, _ arguments: [String]) async throws -> String {
+        try Task.checkCancellation()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                try Task.checkCancellation()
+                guard process.terminationStatus == 0 else {
+                    throw ToolFailure(tool: (path as NSString).lastPathComponent,
+                                      status: process.terminationStatus)
+                }
+                return String(data: data, encoding: .utf8) ?? ""
+            }.value
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
+            }
+        }
     }
 
     struct ToolFailure: LocalizedError {
