@@ -8,6 +8,8 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-12-10
+
 ### Added
 - **Guided Recovery for Sign-In & Repairs**:
   - After opening a captive-portal sign-in page or running a repair like **Reconnect Wi-Fi**, Hopwatch now automatically checks your connection every few seconds and shows a live confirmation banner as soon as you're back online.
@@ -521,8 +523,9 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
      history lives in docs/CHANGELOG-archive.md, which tests/test_changelog.bats
      does not read. -->
 
-[Unreleased]: https://github.com/godigi/hopwatch/compare/v1.25.0...HEAD
-[1.25.0]: https://github.com/godigi/hopwatch/releases/tag/v1.25.0
+[Unreleased]: https://github.com/godigi/hopwatch/compare/v1.26.0...HEAD
+[1.26.0]: https://github.com/godigi/hopwatch/releases/tag/v1.26.0
+[1.25.0]: https://github.com/godigi/hopwatch/commit/da30a8c5da3773e81969dacb1cc413e195ddc3d5
 [1.24.2]: https://github.com/godigi/hopwatch/commit/a94ac6d9fb4daf70b70332383ccf1bcb5136ed61
 [1.24.1]: https://github.com/godigi/hopwatch/commit/90c585258020c9109c4d4159311a5cbe501ad329
 [1.24.0]: https://github.com/godigi/hopwatch/commit/c8f842fd1fb1119b36e7b5e1b34722d80be00d76
