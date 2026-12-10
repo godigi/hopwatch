@@ -104,6 +104,14 @@ struct HomeView: View {
                 // 2. Status Hero Banner
                 statusHeroSection
 
+                if let verification = coordinator.recoveryVerification {
+                    RecoveryVerificationBanner(
+                        verification: verification,
+                        onRetry: { coordinator.retryRecoveryVerification() },
+                        onDismiss: { coordinator.dismissRecoveryVerification() }
+                    )
+                }
+
                 // 3. Key Vitals Row (Speed & Connection Reliability)
                 keyVitalsSection
 
@@ -111,6 +119,8 @@ struct HomeView: View {
                 suitabilityStripSection
 
                 // 5. Connection Path Panel
+                let threeTierHealth = threeTierRouteHealth
+                let hopInspectors = buildHopInspectors(health: threeTierHealth)
                 DashboardRouteView(
                     wifiSignalText: wifiSignalText,
                     wifiSignalDetail: wifiSignalDetail,
@@ -152,7 +162,14 @@ struct HomeView: View {
                     macStatusGood: routeWarning.macStatusGood,
                     isWifiLaggy: routeWarning.isWifiLaggy,
                     linkDown: linkDown,
-                    cadenceText: routeCadenceText
+                    cadenceText: routeCadenceText,
+                    macSeverity: threeTierHealth.mac,
+                    routerSeverity: threeTierHealth.router,
+                    internetSeverity: threeTierHealth.internet,
+                    wifiLegPill: threeTierHealth.wifiLegPill,
+                    macInspector: hopInspectors.mac,
+                    routerInspector: hopInspectors.router,
+                    internetInspector: hopInspectors.internet
                 )
 
                 // 6. Main 2-Column Dashboard Grid (Ping Chart, Findings & Recent Activity vs Graded Check Details)
@@ -732,23 +749,20 @@ struct HomeView: View {
     private var activeFindings: [DashboardFindingsPanel.FindingItem] {
         var items: [DashboardFindingsPanel.FindingItem] = []
 
+        let catalog = coordinator.rulesCatalog.catalog
+        let liveRules = coordinator.liveSample?.status.rules ?? []
+        let liveRuleSet = Set(liveRules)
+        var seenRuleIDs: Set<String> = []
+
         // From current network's latest diagnostic report. When live monitoring
         // is active, drop monitor-scoped rules that have since cleared live so
         // resolved outages don't linger, while preserving scan-only findings
         // (e.g. bufferbloat, path MTU, Wi-Fi channel interference).
         if let diags = currentRunResult?.snapshot.diagnosis {
-            let liveRules = Set(coordinator.liveSample?.status.rules ?? [])
             let hasLiveMonitor = coordinator.liveSample != nil
-            let catalog = coordinator.rulesCatalog.catalog
             for (idx, diag) in diags.enumerated() {
                 if hasLiveMonitor, let ruleID = diag.rule {
-                    let scope = catalog?[ruleID]?.scope
-                    let isMonitored = (scope == "both" || scope == "monitor")
-                        || (scope == nil && (ruleID == "SOCK-1" || ruleID == "CONN-1" || ruleID == "HOG-1"
-                            || ruleID == "D1" || ruleID.hasPrefix("P") || ruleID.hasPrefix("G")
-                            || ruleID == "N1" || ruleID == "N1c" || ruleID == "WJ-1"
-                            || ruleID == "WF-1" || ruleID == "DH-3" || ruleID.hasPrefix("CP")))
-                    if isMonitored && !liveRules.contains(ruleID) {
+                    if HopwatchCoordinator.isMonitoredRule(ruleID, catalog: catalog) && !liveRuleSet.contains(ruleID) {
                         continue
                     }
                 }
@@ -759,6 +773,7 @@ struct HomeView: View {
                 // `repairsAreCurrent` for why a stored report never gets any.
                 let repairs = coordinator.repairsAreCurrent(forRule: diag.rule)
                     ? (diag.repairs ?? []) : []
+                if let ruleID = diag.rule { seenRuleIDs.insert(ruleID) }
                 items.append(.init(
                     id: "diag-\(idx)-\(diag.summary)",
                     title: diag.summary,
@@ -773,6 +788,7 @@ struct HomeView: View {
 
         // Also incorporate any active alerts
         for alert in coordinator.alerts.activeSorted {
+            for r in alert.rules { seenRuleIDs.insert(r) }
             if !items.contains(where: { $0.title == alert.title }) {
                 let rank = alert.rules.map(coordinator.severityRank(forRuleID:)).max() ?? 0
                 let isWarn = rank >= 2
@@ -781,9 +797,51 @@ struct HomeView: View {
                     title: alert.title,
                     explanation: alert.body,
                     nextStep: "Run a full check to investigate root cause.",
-                    isWarning: isWarn
+                    isWarning: isWarn,
+                    ruleID: alert.rules.first
                 ))
             }
+        }
+
+        // Surface live monitor-detected issues (e.g. W4, L2, D1) that haven't yet
+        // crossed an alert dwell or produced a full-scan diagnosis, so Findings
+        // never contradicts a degraded Hero banner with "No active issues detected".
+        let informationalFallbackRules: Set<String> = ["VPN-1", "FW-1", "PX-1", "DH-2", "W3", "W6", "TCP-1", "ICMP-1"]
+        for ruleID in liveRules where !seenRuleIDs.contains(ruleID) {
+            let rule = catalog?[ruleID]
+            if let sev = rule?.severity {
+                if sev == "info" && ruleID != "AV-2" { continue }
+            } else if informationalFallbackRules.contains(ruleID) {
+                continue
+            }
+            let fallback = PlainEnglishTranslator.translate(ruleId: ruleID)
+            let title = rule?.title ?? fallback.title
+            let explanation = rule?.blurb ?? fallback.explanation
+            let advice = rule?.fix ?? rule?.fixAway ?? fallback.action
+            let isWarn = rule.map { $0.severity == "warn" || $0.severity == "critical" } ?? true
+            seenRuleIDs.insert(ruleID)
+            items.append(.init(
+                id: "live-\(ruleID)",
+                title: title,
+                explanation: explanation,
+                nextStep: advice,
+                isWarning: isWarn,
+                ruleID: ruleID
+            ))
+        }
+
+        // When live telemetry degrades everyday activities (e.g. residual 10%
+        // rolling-window loss or high jitter) without a CLI rule firing, keep
+        // Findings aligned with the degraded Hero banner instead of claiming
+        // "No active issues detected".
+        if items.isEmpty, let deg = coordinator.currentDegradedExperience {
+            items.append(.init(
+                id: "live-degraded-\(deg.headline)",
+                title: deg.headline,
+                explanation: deg.subtitle,
+                nextStep: "Keep watching as the window settles, or run a full check to isolate the affected hop.",
+                isWarning: true
+            ))
         }
 
         return items
@@ -1113,10 +1171,10 @@ struct HomeView: View {
         let speedUp = snap?.speedtest?.upMbps ?? coordinator.currentSpeedTest?.speed.upMbps
         let speedText: String = {
             if let d = speedDown, let u = speedUp {
-                return String(format: "↓ %.0f · ↑ %.0f Mbps", d, u)
+                return String(format: "↓\u{00A0}%.0f · ↑\u{00A0}%.0f\u{00A0}Mbps", d, u)
             }
             if let d = speedDown {
-                return String(format: "↓ %.0f Mbps", d)
+                return String(format: "↓\u{00A0}%.0f\u{00A0}Mbps", d)
             }
             return "Skipped in this check"
         }()
@@ -1130,10 +1188,10 @@ struct HomeView: View {
         }()
         let speedUsual: String = {
             if let d = mem?.typicalDownMbps, let u = mem?.typicalUpMbps {
-                return String(format: "↓ %.0f · ↑ %.0f Mbps", d, u)
+                return String(format: "↓\u{00A0}%.0f · ↑\u{00A0}%.0f\u{00A0}Mbps", d, u)
             }
             if let d = mem?.typicalDownMbps {
-                return String(format: "↓ %.0f Mbps", d)
+                return String(format: "↓\u{00A0}%.0f\u{00A0}Mbps", d)
             }
             return "—"
         }()
@@ -1361,6 +1419,97 @@ struct HomeView: View {
 
     private var routerWarn: Bool {
         routeWarningResult.routerWarn
+    }
+
+    private var threeTierRouteHealth: RouteWarningResolver.ThreeTierHealth {
+        let sample = coordinator.liveSample
+        let freshSnap = coordinator.freshNetworkRunSnapshot
+        let txRate: Double? = sample?.wifi?.txRate.map(Double.init) ?? freshSnap?.wifi?.txRate.flatMap(Double.init)
+        return RouteWarningResolver.resolveThreeTierHealth(
+            route: routeWarningResult,
+            linkDown: linkDown,
+            macKnown: (sample != nil || freshSnap != nil) && !coordinator.latestSampleIsStale,
+            routerMeasured: routerPingText != "—" && routerPingText != "no reply",
+            internetMeasured: internetPingText != "—" && internetPingText != "no reply",
+            isWiFi: isConnectedToWiFi,
+            gwLoss: sample?.gateway.lossPct ?? freshSnap?.gateway.lossPct,
+            inetLoss: sample?.internet.lossPct ?? freshSnap?.internetLatency.lossPct,
+            wifiTxRateMbps: txRate,
+            wifiRSSI: resolvedRSSI,
+            isCriticalStage: isStageCritical,
+            firedRules: firedRules,
+            gatewayPingFiltered: lossFiltering.filters(.gateway),
+            internetPingFiltered: lossFiltering.filters(.internet)
+        )
+    }
+
+    private func buildHopInspectors(health: RouteWarningResolver.ThreeTierHealth) -> (mac: HopInspectorModel, router: HopInspectorModel, internet: HopInspectorModel) {
+        let sample = coordinator.liveSample
+        let freshSnap = coordinator.freshNetworkRunSnapshot
+        let isWiFi = isConnectedToWiFi
+
+        var macRows: [HopInspectorModel.Row] = [
+            .init(label: "Interface", value: interfaceDetailText),
+            .init(label: "Local IP", value: macIPString),
+        ]
+        if isWiFi {
+            if let rssi = resolvedRSSI {
+                macRows.append(.init(label: "Signal", value: "\(rssi) dBm", isWarning: rssi <= DiagnosticThresholds.shared.wifiRssiWeakDbm, isCritical: rssi <= -82))
+            }
+            if let snr = sample?.wifi?.snr ?? freshSnap?.wifi?.snr {
+                macRows.append(.init(label: "SNR", value: "\(snr) dB", isWarning: snr < DiagnosticThresholds.shared.snrLowDb))
+            }
+            if let tx = sample?.wifi?.txRate.map(Double.init) ?? freshSnap?.wifi?.txRate.flatMap(Double.init), tx > 0 {
+                macRows.append(.init(label: "TX rate", value: "\(Int(tx.rounded())) Mbps", isWarning: tx <= Double(DiagnosticThresholds.shared.wifiTxCollapseMbps), isCritical: tx <= 10))
+            }
+            macRows.append(.init(label: "Band", value: bandChannelText))
+        }
+        let macModel = HopInspectorModel(
+            title: "This Mac",
+            subtitle: currentNetworkName,
+            icon: isWiFi ? "laptopcomputer" : "cable.connector",
+            severity: health.mac,
+            rows: macRows
+        )
+
+        let routerRows: [HopInspectorModel.Row] = [
+            .init(label: "Gateway IP", value: routerGatewayIP ?? "—"),
+            .init(label: "Ping", value: routerPingText == "—" || routerPingText == "no reply" ? routerPingText : "\(routerPingText) ms", isWarning: health.router == .warning, isCritical: health.router == .critical),
+            .init(label: "Packet loss", value: routerLossText, isWarning: health.router == .warning, isCritical: health.router == .critical),
+            .init(label: "Jitter", value: routerJitterText),
+        ]
+        let routerModel = HopInspectorModel(
+            title: "Router",
+            subtitle: "Local network gateway",
+            icon: "network",
+            severity: health.router,
+            rows: routerRows,
+            actionTitle: (!linkDown && coordinator.routerAdminAvailable && routerAdminURL != nil) ? "Open router admin" : nil,
+            actionURL: (!linkDown && coordinator.routerAdminAvailable) ? routerAdminURL : nil
+        )
+
+        var inetRows: [HopInspectorModel.Row] = [
+            .init(label: "Ping", value: (internetPingText == "—" || internetPingText == "no reply" || internetPingText == "TCP ok") ? internetPingText : "\(internetPingText) ms", isWarning: health.internet == .warning, isCritical: health.internet == .critical),
+            .init(label: "Packet loss", value: internetLossText, isWarning: health.internet == .warning, isCritical: health.internet == .critical),
+            .init(label: "Jitter", value: internetJitterText),
+        ]
+        if let dnsMs = sample?.dns.elapsedMs {
+            inetRows.append(.init(label: "DNS lookup", value: "\(Int(dnsMs.rounded())) ms"))
+        }
+        if let ip = publicIPString, !ip.isEmpty, !linkDown {
+            inetRows.append(.init(label: "Public IP", value: ip))
+        }
+        if !ispNameText.isEmpty, ispNameText != "—", !linkDown {
+            inetRows.append(.init(label: "ISP", value: ispNameText))
+        }
+        let inetModel = HopInspectorModel(
+            title: "Internet",
+            subtitle: countryNameString ?? "Upstream broadband",
+            icon: "globe",
+            severity: health.internet,
+            rows: inetRows
+        )
+        return (macModel, routerModel, inetModel)
     }
 
     /// Which ping legs the live sample says are unmeasurable (TCP-1 gateway,

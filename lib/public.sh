@@ -15,7 +15,7 @@ public_run() {
   hdr "Public reachability"
   PUBLIC_CHECKED=1
   local pub_out
-  pub_out="$(curl -4 -s -m 4 https://ifconfig.co/json 2>/dev/null || curl -s -m 4 https://ifconfig.co/json 2>/dev/null)"
+  pub_out="$(curl -4 -s -m 4 https://ifconfig.co/json 2>/dev/null || curl -s -m 4 https://ifconfig.co/json 2>/dev/null || true)"
   if [ -n "$pub_out" ]; then
     PUB_IP="" PUB_ISP="" PUB_ASN="" PUB_CITY="" PUB_CC="" PUB_CC_ISO=""
     [[ "$pub_out" =~ \"ip\":[[:space:]]*\"([^\"]*)\" ]] && PUB_IP="${BASH_REMATCH[1]}"
@@ -79,7 +79,7 @@ public_run() {
       [ -n "$dhcp_dns" ] || dhcp_dns="${GATEWAY:-}"
       local resolved_ip="" fb_confirmed_ok=0
       if [ -n "$dhcp_dns" ] && type dig >/dev/null 2>&1; then
-        resolved_ip="$(dig @"$dhcp_dns" +short +time=1 "$CAPTIVE_CANARY_HOST" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+        resolved_ip="$(with_timeout 3 dig @"$dhcp_dns" +short +time=1 +tries=1 "$CAPTIVE_CANARY_HOST" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
       fi
       if [ -n "$resolved_ip" ]; then
         local fb_raw fb_body fb_meta fb_code fb_url
@@ -127,9 +127,14 @@ public_run() {
   # TARGET-specific ping for "this site is slow" investigations.
   if [ -n "$TARGET" ]; then
     local tp_out
-    # As elsewhere, macOS ping's -t is a deadline for the entire probe. Use
-    # the shared outer timeout so the target probe sends all five packets.
-    tp_out="$(with_timeout 8 ping -c 5 -i 0.2 -W "$PING_REPLY_WAIT_MS" "$TARGET" 2>/dev/null || true)"
+    if [[ "$TARGET" == *":"* ]] && command -v ping6 >/dev/null 2>&1; then
+      local _tp6_bound=$(( 1 + (PING_REPLY_WAIT_MS + 999) / 1000 ))
+      tp_out="$(ping_sigint_bound "$_tp6_bound" ping6 -c 5 -i 0.2 "$TARGET" || true)"
+    else
+      # As elsewhere, macOS ping's -t is a deadline for the entire probe. Use
+      # the shared outer timeout so the target probe sends all five packets.
+      tp_out="$(with_timeout 8 ping -c 5 -i 0.2 -W "$PING_REPLY_WAIT_MS" "$TARGET" 2>/dev/null || true)"
+    fi
     local tp_parsed
     tp_parsed="$(ping_parse_summary "$tp_out")"
     IFS='|' read -r TARGET_PING_LOSS TARGET_PING_RTT _ <<<"$tp_parsed"

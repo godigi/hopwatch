@@ -10,6 +10,7 @@ struct RawJSONViewerSheet: View {
 
     @State private var searchQuery: String = ""
     @State private var copied: Bool = false
+    @State private var savedLabel: String? = nil
     @State private var wrapLines: Bool = true
 
     private var jsonText: String {
@@ -67,6 +68,7 @@ struct RawJSONViewerSheet: View {
                                 .foregroundStyle(Theme.ColorToken.muted)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Clear filter")
                     }
                 }
                 .padding(.horizontal, 8)
@@ -89,6 +91,7 @@ struct RawJSONViewerSheet: View {
                 }
                 .buttonStyle(.plain)
                 .help(wrapLines ? "Disable soft word wrap" : "Enable soft word wrap")
+                .accessibilityLabel(wrapLines ? "Disable soft word wrap" : "Enable soft word wrap")
 
                 // Copy Button
                 Button {
@@ -118,24 +121,35 @@ struct RawJSONViewerSheet: View {
 
                 // Save Button
                 Button {
-                    DiagnosticReportSharing.saveFile(
+                    let result = DiagnosticReportSharing.saveFile(
                         content: jsonText,
                         defaultName: defaultFileName,
                         contentType: .json
                     )
+                    switch result {
+                    case .saved:
+                        savedLabel = "Saved"
+                    case .failed:
+                        savedLabel = "Failed"
+                    case .cancelled:
+                        return
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        savedLabel = nil
+                    }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "square.and.arrow.down")
+                        Image(systemName: savedLabel == "Saved" ? "checkmark" : (savedLabel == "Failed" ? "exclamationmark.triangle" : "square.and.arrow.down"))
                             .font(.system(size: 11))
-                        Text("Save…")
+                        Text(savedLabel ?? "Save…")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .foregroundStyle(Theme.ColorToken.ink)
+                    .foregroundStyle(savedLabel == "Saved" ? Theme.ColorToken.green : (savedLabel == "Failed" ? Theme.ColorToken.red : Theme.ColorToken.ink))
                     .background(Theme.ColorToken.nodeBackground)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.ColorToken.line, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(savedLabel == "Saved" ? Theme.ColorToken.green.opacity(0.5) : (savedLabel == "Failed" ? Theme.ColorToken.red.opacity(0.5) : Theme.ColorToken.line), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .disabled(rawJSON == nil)
@@ -148,7 +162,6 @@ struct RawJSONViewerSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)

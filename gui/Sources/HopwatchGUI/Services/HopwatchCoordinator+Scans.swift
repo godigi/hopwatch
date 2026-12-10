@@ -55,9 +55,10 @@ extension HopwatchCoordinator {
                 )
             } else if let prevCh = prev.wifi?.channel, let prevChNum = Int(prevCh.prefix(while: { $0.isNumber })), prevChNum <= 14,
                       let currCh = sample.wifi?.channel, let currChNum = Int(currCh.prefix(while: { $0.isNumber })), currChNum >= 32 {
+                let targetBand = (currCh.contains("6GHz") || currCh.contains("6 GHz")) ? "6 GHz" : "5 GHz"
                 recordResolution(
                     title: "Wi-Fi Improved",
-                    message: "Moved from 2.4 GHz to 5 GHz (Ch \(currCh)). Negotiated higher throughput.",
+                    message: "Moved from 2.4 GHz to \(targetBand) (Ch \(currChNum)). Negotiated higher throughput.",
                     icon: "wifi"
                 )
             } else if let restored = signalRestoredMessage(from: prev, to: sample) {
@@ -188,6 +189,10 @@ extension HopwatchCoordinator {
         heartbeat.reset()
         notifications.clearAnnouncedFaults()
         dismissActiveResolution()
+        dismissRecoveryVerification()
+        if !isRepairing {
+            repairOutcome = nil
+        }
         events.markSettling()
         refreshLiveWiFi()
     }

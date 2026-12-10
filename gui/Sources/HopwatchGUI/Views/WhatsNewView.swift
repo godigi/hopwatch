@@ -282,6 +282,12 @@ struct WhatsNewView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .keyboardShortcut(.defaultAction)
+            .background {
+                Button("") { handleDismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+            }
 
             HStack {
                 Button {

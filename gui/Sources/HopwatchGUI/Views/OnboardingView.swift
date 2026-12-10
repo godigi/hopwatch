@@ -87,6 +87,7 @@ struct OnboardingView: View {
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
                 .fixedSize()
             }
         }

@@ -115,7 +115,7 @@ speedtest_translate_line() {
   # rounded by awk and a live reading that lands 0.1 Mbps under the number
   # it settles on reads as a bug in whichever of the two you trust less.
   mbps=""
-  if [ -n "$bandwidth" ]; then
+  if [ -n "$bandwidth" ] && [ "${bandwidth%.*}" -ge 0 ]; then
     tenths=$(( (${bandwidth%.*} * 80 + 500000) / 1000000 ))
     mbps="$(( tenths / 10 )).$(( tenths % 10 ))"
   fi

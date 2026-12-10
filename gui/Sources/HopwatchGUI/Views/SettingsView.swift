@@ -1202,9 +1202,16 @@ struct SettingsView: View {
                                 }
                             }
 
-                            Text(coordinator.updateChecker.statusMessage)
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.ColorToken.muted)
+                            let showStatusSubtitle = coordinator.updateChecker.hasUpdate
+                                || coordinator.updateChecker.isDownloading
+                                || coordinator.updateChecker.isChecking
+                                || coordinator.updateChecker.errorMessage != nil
+                                || coordinator.updateChecker.statusMessage != "Up to date"
+                            if showStatusSubtitle {
+                                Text(coordinator.updateChecker.statusMessage)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.ColorToken.muted)
+                            }
 
                             if let last = coordinator.updateChecker.lastCheckedDate {
                                 Text("Last checked: \(RelativeTime.string(from: last))")

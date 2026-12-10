@@ -9,14 +9,32 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
 ## [Unreleased]
 
 ### Added
-- **Release Checksums (`SHA256SUMS.txt`) & Installer Verification**: `.github/workflows/release.yml` now generates and uploads `SHA256SUMS.txt` for every release, and `install-app.sh` verifies the downloaded DMG/ZIP against it when present.
-- **Dependabot & Local Lint Target**: Added `.github/dependabot.yml` for GitHub Actions and SwiftPM (`gui/`) updates, added a `make lint` target matching CI (`shellcheck` across all tracked shell scripts + Python syntax checks), and added Python `py_compile` + SwiftPM caching to `.github/workflows/bats.yml`.
+- **Guided Recovery for Sign-In & Repairs**:
+  - After opening a captive-portal sign-in page or running a repair like **Reconnect Wi-Fi**, Hopwatch now automatically checks your connection every few seconds and shows a live confirmation banner as soon as you're back online.
+- **Interactive Route Diagram & Hop Inspector**:
+  - Click **This Mac**, **Router**, or **Internet** in the menu bar or dashboard route diagram to inspect detailed live hop metrics, see inline Wi-Fi bottleneck badges (such as collapsed link speed or weak signal), and spot critical outages in unified red severity.
+- **Redesigned Activity Filters & Daily Summary**:
+  - Added quick **Incidents**, **Repairs**, and **All Activity** filter chips, a compact daily incident summary badge, and collapsible routine event groups so real outages stand out immediately.
+- **Verified In-App Updates & Release Checksums**:
+  - Every release now publishes `SHA256SUMS.txt` checksums, verified automatically by both the in-app updater (alongside strict code-signing identity pinning) and `install-app.sh`.
 
 ### Changed
-- **CI Hardening & Timeouts**: Added PR `concurrency` cancellation to `bats.yml` and `shellcheck.yml`, increased the `shellcheck` job timeout from 45 to 90 minutes to cover the `prod1` CI slot wait, and replaced the unpinned `curl | bash` Sentry CLI install in `release.yml` with Homebrew (`getsentry/tools/sentry-cli`).
-- **Homebrew Cask**: Declared `depends_on formula: "bash"` in `Casks/hopwatch.rb` so Homebrew installs Bash 5 automatically alongside the cask.
-- **Repository Hygiene & Documentation**: Removed duplicate/unreferenced binary assets (`assets/hopwatch.icns`, `assets/hopwatch-icon-1024.png`, and old redesign mockup PNGs), optimized `assets/hopwatch-icon.png`, added a `1280×640` `assets/social-preview.png` banner (used as the README hero), added a curated `docs/README.md` index, streamlined `README.md` (Homebrew/DMG first, concise Unix voice), moved `llms.txt` to `gh-pages`, removed `docs/BACKLOG.md` and `docs/design/hopwatch-redesign-preview.html`, refreshed `examples/sample-output.txt` and `.github/ISSUE_TEMPLATE/bug_report.yml`, cleaned up `.gitignore` and script CLI output, and aligned `Makefile`, `.githooks/pre-push`, `AGENTS.md`, `CONTRIBUTING.md`, `CLAUDE.md`, `README.md`, and `.github/pull_request_template.md` with the PR ruleset and `auto-version.yml` release flow.
-- **Signal-High Automated Releases (`scripts/bump.py`)**: `bump.py --ci` now skips cutting a new public release when all commits since the last tag are strictly internal (`ci:`, `docs:`, `chore:`, `test:`, `style:`, `build:`) without breaking changes.
+- **Refined Dark Mode Contrast & Surfaces**:
+  - Introduced a distinct three-tier Dark Mode surface hierarchy with verified WCAG AA contrast across cards, borders, status pills, and muted text.
+- **Shared CLI-to-GUI Diagnostic Thresholds & Faster Tests**:
+  - Synced diagnostic thresholds automatically from the CLI on startup so ratings stay aligned without drift, parallelized the CLI test suite with a new `make test-fast` target, and added `make lint` matching CI.
+- **Homebrew Cask & Release Automation Hardening**:
+  - Declared `depends_on formula: "bash"` so Homebrew installs Bash 5 automatically alongside the cask, streamlined repository docs and assets, and tightened CI/release workflows.
+
+### Fixed
+- **Dark Mode, Captive Portal & Dashboard Polish**:
+  - Restored clear contrast for sidebar icons in Dark Mode, surfaced live Wi-Fi transmit-rate and monitor findings directly in **Findings & next steps**, replaced misleading packet-loss and jitter labels on captive-portal and Wi-Fi-degraded activity tiles, and eliminated wrapped status badges, duplicate version labels, and orphan speed-row line breaks.
+- **Accurate Activity Timeline & Export Feedback**:
+  - Sorted Activity history strictly by each event's most recent occurrence, styled background checks and repairs as calm **Action** entries rather than warning incidents, and surfaced export save confirmations and error toasts cleanly across Activity, Networks, and Raw JSON views.
+- **IPv6 & Dual-Stack CLI Accuracy**:
+  - Fixed IPv6 target probing, traceroute, and TCP reachability parsing, prevented dual-stack IPv4/IPv6 connections from triggering false CGNAT round-robin warnings, ignored uninstalled macOS network extensions, and bounded captive-portal DNS fallback timeouts.
+- **Reliability, Update & Keyboard Hardening**:
+  - Improved Wi-Fi detection when offline or reading saved reports, validated HTTP responses before unpacking app updates, cleared stale repair banners when switching networks, respected custom log directory paths, cleaned technical symbol lists from **What's New** titles, and fixed Escape/Return keyboard shortcuts in modal dialogs.
 
 ## [1.25.0] - 2026-12-08
 

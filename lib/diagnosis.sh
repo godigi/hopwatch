@@ -130,7 +130,7 @@ diagnosis_run() {
     # gates it because --wifi-only never runs public_run at all, and the
     # untouched PUBLIC_OK=0 default made this critical fire — exit 2 — on
     # a network whose internet was fine.
-    local _rerun="Re-run plain \`netdiag\`"
+    local _rerun="Re-run plain \`hopwatch\`"
     [ -n "${FOCUS:-}" ] && _rerun="$_rerun (without --${FOCUS}-only)"
     add_diag critical N1b "Your Mac has a router but nothing on the public internet responded. $_rerun for a full picture — it will tell you whether the problem is your router, your ISP, or DNS."
   fi
@@ -626,7 +626,9 @@ diagnosis_run() {
   if [ "$_sock_fault" -eq 0 ] && [ "${CAPTIVE_PORTAL:-0}" -eq 0 ] \
      && [ "${DNS_SYS_FAIL:-0}" -eq 1 ]; then
     local _d7_names="${DNS_SYS_FAIL_NAMES:-some websites}"
-    add_diag warn D7 "Your DNS server can resolve ${_d7_names}, but macOS's own lookup service (mDNSResponder) is failing to look it up — usually because of a stale cached failure after waking from sleep or switching networks. Clearing your Mac's DNS cache and restarting the lookup service fixes it."
+    local _d7_pronoun="it"
+    case "$_d7_names" in *","*|"some websites") _d7_pronoun="them" ;; esac
+    add_diag warn D7 "Your DNS server can resolve ${_d7_names}, but macOS's own lookup service (mDNSResponder) is failing to look ${_d7_pronoun} up — usually because of a stale cached failure after waking from sleep or switching networks. Clearing your Mac's DNS cache and restarting the lookup service fixes it."
     if declare -f repair_offer >/dev/null 2>&1; then
       repair_offer D7 restart-lookups ""
     fi

@@ -9,6 +9,13 @@ Every change that lands on `main` represents a released version that users can d
 - As work is completed, document changes cleanly under `## [Unreleased]` in `CHANGELOG.md` using human-readable bullet points (e.g. under `### Fixed`, `### Added`, or `### Changed`).
 - To test changes locally, build and install using `make install-gui` (which bundles, signs with a stable identity, and installs to `/Applications/Hopwatch.app`), and relaunch it (`open /Applications/Hopwatch.app`).
 
+### 1a. Release Notes & `CHANGELOG.md` Style
+`CHANGELOG.md` feeds both the GitHub Release page and the in-app **What’s New** window directly — write for end users, not git diffs:
+- **Short, plain-English titles (3–7 words):** e.g., `**macOS DNS Lookup Detection & One-Click Fix**`. Never append lists of source filenames, Swift/Python classes, or internal rule IDs in parentheses.
+- **Concise descriptions (1–2 sentences per item):** Focus on what changed for the user and why it matters. Put implementation details, function names, shell commands, and internal refactors in commit messages rather than `CHANGELOG.md`.
+- **Group related polish & bug fixes:** Aim for 3–8 scannable items per release rather than sprawling audit buckets or per-file sub-bullets. Only mention a CLI flag or command when a user would actually run it (e.g., `hopwatch --repair=restart-lookups`).
+- **Keep `[Unreleased]` curated:** When adding new work to an existing theme under `## [Unreleased]`, fold it into the existing user-facing bullet instead of appending a new technical sub-bullet.
+
 ### 2. Batched Milestone Releases
 - Releases batch multiple improvements and fixes together into cohesive, organized releases (e.g. 3–6 clear bullet points per release), rather than micro-bumping for single commits.
 - Version bumps and public releases occur **only** when a milestone or cohesive batch of work is completed **and the user explicitly asks or confirms cutting a release**.

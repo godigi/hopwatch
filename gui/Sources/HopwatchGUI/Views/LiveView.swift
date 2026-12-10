@@ -248,7 +248,7 @@ struct LiveView: View {
                 Text("Open the sign-in page to access the internet.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Open Login Page") {
+                Button("Open Sign-In Page") {
                     coordinator.openPortalPage()
                 }
                 .buttonStyle(.borderedProminent)

@@ -24,7 +24,7 @@ mtu_run() {
   # each size under ~3 s. (-t would be a deadline for the whole run on macOS.)
   local size
   for size in 1472 1452 1432 1412 1392 1372 1352 1300 1200; do
-    if with_timeout 4 ping -D -c 3 -i 0.2 -W "$PING_REPLY_WAIT_MS" -s "$size" 1.1.1.1 >/dev/null 2>&1; then
+    if with_timeout 5 ping -D -c 3 -i 0.2 -W "$PING_REPLY_WAIT_MS" -s "$size" 1.1.1.1 >/dev/null 2>&1; then
       MTU_PATH_SIZE="$size"
       break
     fi

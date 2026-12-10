@@ -27,7 +27,7 @@ wan_load_balancing_run() {
   netdiag_mktemp_dir netdiag-wan || { warn "WAN probe scratch directory unavailable — skipping."; return 0; }
   tmp="$NETDIAG_TMP_DIR"
   for i in 1 2 3; do
-    curl -s -m 4 https://ifconfig.co/json > "$tmp/probe-$i.json" 2>/dev/null &
+    (curl -4 -s -m 4 https://ifconfig.co/json 2>/dev/null || curl -s -m 4 https://ifconfig.co/json 2>/dev/null || true) > "$tmp/probe-$i.json" &
   done
   wait
   local asns="" ips=""
@@ -284,10 +284,18 @@ wan_diagnosis_run() {
   if [ "$WAN_LB_ACTIVE" -eq 1 ]; then
     add_diag warn WAN-1 "Your outgoing connections are landing on multiple internet providers ($WAN_LB_ASNS). This is usually intentional (multi-WAN router) but explains some odd behaviour: services may complain that your IP keeps changing, and some apps may behave inconsistently. Nothing to fix if you set this up on purpose."
   elif [ -n "$WAN_LB_ASNS" ]; then
-    # Single ASN but multiple IPs — info-only nudge.
-    local n_ip
-    n_ip="$(printf '%s' "$WAN_LB_IPS" | awk '{print NF}')"
-    if [ "${n_ip:-0}" -gt 1 ]; then
+    # Single ASN but multiple IPs within the same address family — info-only nudge.
+    # Count IPv4 and IPv6 separately so a dual-stack Happy Eyeballs mix
+    # (1 IPv4 + 1 IPv6 from the same home connection) is not mistaken for CGNAT.
+    local n_v4=0 n_v6=0 _ip
+    for _ip in $WAN_LB_IPS; do
+      if [[ "$_ip" == *":"* ]]; then
+        n_v6=$((n_v6 + 1))
+      else
+        n_v4=$((n_v4 + 1))
+      fi
+    done
+    if [ "$n_v4" -gt 1 ] || [ "$n_v6" -gt 1 ]; then
       add_diag info WAN-1b "You're behind your ISP's shared-address pool — they're handing your traffic different public IPs ($WAN_LB_IPS) each time even though it's all the same ISP ($WAN_LB_ASNS). Common on cellular and budget connections. Apps that geo-locate or need a stable IP may get confused (technical: CGNAT round-robin)."
     fi
   fi

@@ -124,7 +124,10 @@ def build_tcp_reach() -> list[dict]:
         if len(parts) < 2:
             continue
         host_port, status = parts[0], parts[1]
-        host, _, port = host_port.partition(":")
+        if ":" in host_port:
+            host, _, port = host_port.rpartition(":")
+        else:
+            host, port = host_port, ""
         entry = {"host": host, "port": int(port) if port.isdigit() else port, "ok": status == "OK"}
         if status == "OK" and len(parts) > 2:
             try:

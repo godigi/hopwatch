@@ -13,12 +13,12 @@ enum SuitabilityEngine {
     /// amber tile over a report that lists no finding is the contradiction
     /// this file used to produce.
     enum Cutoff {
-        static let lossWarnPct = 10.0
-        static let lossCritPct = 20.0
-        static let jitterWarnMs = 30.0
-        static let mtuStandard = 1400
+        static var lossWarnPct: Double { DiagnosticThresholds.shared.lossWarnPct }
+        static var lossCritPct: Double { DiagnosticThresholds.shared.lossCritPct }
+        static var jitterWarnMs: Double { DiagnosticThresholds.shared.jitterWarnMs }
+        static var mtuStandard: Int { DiagnosticThresholds.shared.mtuStandard }
         /// `THRESH_WIFI_SNR_LOW_DB`: W2 fires strictly below it.
-        static let snrLowDb = 20
+        static var snrLowDb: Int { DiagnosticThresholds.shared.snrLowDb }
     }
 
     struct Item: Identifiable, Equatable {
@@ -223,6 +223,16 @@ enum SuitabilityEngine {
                 consequence: "Waiting for fresh readings"
             )
         }
+        if inputs.isLinkUp && inputs.monitorSample?.publicInfo.captivePortal == true {
+            return uniformItems(
+                status: "Sign-in required",
+                metric: "Captive portal",
+                tint: Theme.ColorToken.amber,
+                verdict: .broken,
+                help: "This network requires you to sign in through its portal page before internet access works.",
+                consequence: "Sign in on Wi-Fi portal first"
+            )
+        }
         if inputs.isSettling {
             return uniformItems(
                 status: "Settling…",
@@ -282,13 +292,20 @@ enum SuitabilityEngine {
         )
     }
 
-    private static func uniformItems(status: String, metric: String, help: String, consequence: String? = nil) -> [Item] {
+    private static func uniformItems(
+        status: String,
+        metric: String,
+        tint: Color = Theme.ColorToken.muted,
+        verdict: RunSnapshot.SuitabilityRow.Verdict = .unknown,
+        help: String,
+        consequence: String? = nil
+    ) -> [Item] {
         [
-            Item(id: "calls", title: "Calls", icon: "video", status: status, metric: metric, tint: Theme.ColorToken.muted, verdict: .unknown, helpText: help, consequence: consequence),
-            Item(id: "streaming", title: "Streaming", icon: "play.rectangle", status: status, metric: metric, tint: Theme.ColorToken.muted, verdict: .unknown, helpText: help, consequence: consequence),
-            Item(id: "gaming", title: "Gaming", icon: "gamecontroller", status: status, metric: metric, tint: Theme.ColorToken.muted, verdict: .unknown, helpText: help, consequence: consequence),
-            Item(id: "vpn", title: "VPN / Remote", icon: "shield", status: status, metric: metric, tint: Theme.ColorToken.muted, verdict: .unknown, helpText: help, consequence: consequence),
-            Item(id: "browsing", title: "Browsing", icon: "globe", status: status, metric: metric, tint: Theme.ColorToken.muted, verdict: .unknown, helpText: help, consequence: consequence)
+            Item(id: "calls", title: "Calls", icon: "video", status: status, metric: metric, tint: tint, verdict: verdict, helpText: help, consequence: consequence),
+            Item(id: "streaming", title: "Streaming", icon: "play.rectangle", status: status, metric: metric, tint: tint, verdict: verdict, helpText: help, consequence: consequence),
+            Item(id: "gaming", title: "Gaming", icon: "gamecontroller", status: status, metric: metric, tint: tint, verdict: verdict, helpText: help, consequence: consequence),
+            Item(id: "vpn", title: "VPN / Remote", icon: "shield", status: status, metric: metric, tint: tint, verdict: verdict, helpText: help, consequence: consequence),
+            Item(id: "browsing", title: "Browsing", icon: "globe", status: status, metric: metric, tint: tint, verdict: verdict, helpText: help, consequence: consequence)
         ]
     }
 
@@ -567,7 +584,24 @@ enum SuitabilityEngine {
         }
 
         if impacts.contains("degraded") || loss >= Cutoff.lossWarnPct {
-            let streamMetric = loss >= Cutoff.lossWarnPct ? LossFormatter.formatLoss(loss) : "Route check"
+            let streamMetric: String
+            if loss >= Cutoff.lossWarnPct {
+                streamMetric = LossFormatter.formatLoss(loss)
+            } else if inputs.firedRules.contains("W4") {
+                streamMetric = "Slow Wi-Fi"
+            } else if inputs.firedRules.contains("W1") {
+                streamMetric = "Weak Wi-Fi"
+            } else if inputs.firedRules.contains("W2") {
+                streamMetric = "Wi-Fi interference"
+            } else if inputs.firedRules.contains("W6") {
+                streamMetric = "Wi-Fi contention"
+            } else if inputs.firedRules.contains(where: { $0 == "D1" || $0 == "D7" || $0 == "DNS-1" }) {
+                streamMetric = "DNS issue"
+            } else if loss > 0 {
+                streamMetric = LossFormatter.formatLoss(loss)
+            } else {
+                streamMetric = "Link degraded"
+            }
             return Item(
                 id: "streaming",
                 title: "Streaming",
@@ -805,15 +839,47 @@ enum SuitabilityEngine {
         }
 
         if impacts.contains("degraded") {
+            let loss = inputs.resolvedLoss
+            let jitter = inputs.currentJitter ?? inputs.monitorSample?.internet.rttJitterMs ?? 0.0
+            let metric: String
+            let help: String
+            if loss >= Cutoff.lossWarnPct {
+                metric = LossFormatter.formatLoss(loss)
+                help = "Packet loss may cause intermittent VPN reconnects or stalled tunnels"
+            } else if jitter >= Cutoff.jitterWarnMs {
+                metric = String(format: "%.0fms jit", jitter)
+                help = "High jitter may cause intermittent VPN reconnects"
+            } else if inputs.firedRules.contains("W4") {
+                metric = "Slow Wi-Fi"
+                help = "Collapsed Wi-Fi transmit rate may cause slow or dropping VPN sessions"
+            } else if inputs.firedRules.contains("W1") {
+                metric = "Weak Wi-Fi"
+                help = "Weak Wi-Fi signal may cause intermittent VPN reconnects"
+            } else if inputs.firedRules.contains("W2") {
+                metric = "Wi-Fi interference"
+                help = "Wi-Fi radio interference may cause intermittent VPN reconnects"
+            } else if inputs.firedRules.contains("W6") {
+                metric = "Wi-Fi contention"
+                help = "Wi-Fi channel contention may cause intermittent VPN reconnects"
+            } else if inputs.firedRules.contains(where: { $0 == "D1" || $0 == "D7" || $0 == "DNS-1" }) {
+                metric = "DNS issue"
+                help = "DNS resolution issues may prevent VPN endpoints from reconnecting cleanly"
+            } else if loss > 0 {
+                metric = LossFormatter.formatLoss(loss)
+                help = "Packet drops may cause intermittent VPN reconnects"
+            } else {
+                metric = "Link degraded"
+                help = "Active network degradation may cause intermittent VPN reconnects"
+            }
             return Item(
                 id: "vpn",
                 title: "VPN / Remote",
                 icon: "shield",
                 status: "May drop",
-                metric: "High jitter",
+                metric: metric,
                 tint: Theme.ColorToken.amber,
                 verdict: .degraded,
-                helpText: "Jitter or packet drops may cause intermittent VPN reconnects"
+                helpText: help
             )
         }
 
@@ -1212,8 +1278,17 @@ enum SuitabilityEngine {
     /// Condenses multi-clause CLI rule blurbs so narrow suitability cards never
     /// clip mid-word while keeping the full blurb intact for tooltips.
     private static func shortCardConsequence(for rule: RulesCatalog.Rule) -> String? {
-        if rule.id == "W4" {
+        switch rule.id {
+        case "W4":
             return "Severely limited Wi-Fi throughput"
+        case "L2":
+            return "Internet packet loss slows page loads"
+        case "D1":
+            return "Intermittent DNS lookup failures"
+        case "D7":
+            return "macOS DNS resolver is stuck"
+        default:
+            break
         }
         guard let blurb = rule.blurb else { return nil }
         let sentence = firstSentence(blurb)

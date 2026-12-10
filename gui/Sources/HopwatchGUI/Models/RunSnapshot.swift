@@ -137,6 +137,35 @@ struct RunSnapshot: Decodable, Sendable {
             case ssid, bssid, security, rssi, noise, snr, channel, phy
             case txRate = "tx_rate"
         }
+
+        init(ssid: String? = nil, bssid: String? = nil, security: String? = nil,
+             rssi: Int? = nil, noise: Int? = nil, snr: Int? = nil,
+             channel: String? = nil, phy: String? = nil, txRate: String? = nil) {
+            self.ssid = ssid; self.bssid = bssid; self.security = security
+            self.rssi = rssi; self.noise = noise; self.snr = snr
+            self.channel = channel; self.phy = phy; self.txRate = txRate
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ssid = c.lenient(.ssid, nil)
+            bssid = c.lenient(.bssid, nil)
+            security = c.lenient(.security, nil)
+            rssi = c.lenient(.rssi, nil)
+            noise = c.lenient(.noise, nil)
+            snr = c.lenient(.snr, nil)
+            channel = c.lenient(.channel, nil)
+            phy = c.lenient(.phy, nil)
+            if let s = try? c.decodeIfPresent(String.self, forKey: .txRate) {
+                txRate = s
+            } else if let i = try? c.decodeIfPresent(Int.self, forKey: .txRate) {
+                txRate = String(i)
+            } else if let d = try? c.decodeIfPresent(Double.self, forKey: .txRate) {
+                txRate = String(Int(d.rounded()))
+            } else {
+                txRate = nil
+            }
+        }
     }
 
     struct Gateway: Decodable, Sendable {

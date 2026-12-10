@@ -56,3 +56,57 @@ struct RepairOutcome: Equatable, Identifiable, Sendable {
         }
     }
 }
+
+/// Live post-action recovery verification state shown after launching a captive-portal
+/// sign-in page or completing a repair action that settles asynchronously (such as
+/// reconnecting Wi-Fi or restarting DNS lookups).
+struct RecoveryVerification: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case captivePortal
+        case repair(label: String, ruleID: String)
+    }
+
+    enum Phase: Equatable, Sendable {
+        case probing(attempt: Int, maxAttempts: Int)
+        case recovered(message: String)
+        case timedOut(message: String)
+    }
+
+    var kind: Kind
+    var phase: Phase
+    var startedAt: Date = Date()
+
+    var isProbing: Bool {
+        if case .probing = phase { return true }
+        return false
+    }
+
+    var isRecovered: Bool {
+        if case .recovered = phase { return true }
+        return false
+    }
+
+    var title: String {
+        switch (kind, phase) {
+        case (.captivePortal, .probing):
+            return "Checking if sign-in completed…"
+        case (.repair(let label, _), .probing):
+            return "Verifying \(label)…"
+        case (_, .recovered):
+            return "Back online"
+        case (.captivePortal, .timedOut):
+            return "Still waiting for sign-in"
+        case (.repair, .timedOut):
+            return "Still waiting for recovery"
+        }
+    }
+
+    var detail: String? {
+        switch phase {
+        case .probing(let attempt, let maxAttempts):
+            return "Check \(attempt) of \(maxAttempts) · Watching for a clean connection"
+        case .recovered(let message), .timedOut(let message):
+            return message
+        }
+    }
+}

@@ -2,21 +2,26 @@
 #
 # Usage:
 #   make test          run both CLI (bats) and GUI test suites
-#   make test-cli      run bats tests/
+#   make test-fast     run fast CLI contract/unit subset + GUI test suite
+#   make test-cli      run bats tests/ in parallel (set BATS_JOBS=1 for serial)
 #   make test-gui      run Swift package tests in gui/
 #   make lint          run shellcheck (matching CI) and Python syntax checks
 #   make gui           build, bundle, and sign the macOS GUI app
 #   make dmg           package the signed GUI into a distributable .dmg
 #   make clean         clean build artifacts
 
-.PHONY: all test test-cli test-gui lint gui dmg install-gui clean bump bump-patch bump-minor bump-major hooks ship ship-all
+.PHONY: all test test-fast test-cli test-gui lint gui dmg install-gui clean bump bump-patch bump-minor bump-major hooks ship ship-all
 
 all: test
 
 test: test-cli test-gui
 
+test-fast:
+	python3 scripts/run_bats.py --fast
+	$(MAKE) -C gui test
+
 test-cli:
-	bats tests/
+	python3 scripts/run_bats.py
 
 test-gui:
 	$(MAKE) -C gui test

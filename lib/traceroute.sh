@@ -30,7 +30,7 @@ _parse_trace_lines() {
       # Start at field 2: field 1 is the hop number and must never be
       # mistaken for an address or a timing.
       for (i = 2; i <= NF; i++) {
-        if (ip == "" && $i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) ip = $i
+        if (ip == "" && ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || $i ~ /^[0-9a-fA-F:]+:[0-9a-fA-F:]*(%[0-9a-zA-Z._-]+)?$/)) ip = $i
         else if (ip != "" && rtt == "" && $i ~ /^[0-9]+\.[0-9]+$/) rtt = $i
       }
       print $1 "|" ip "|" rtt
@@ -64,7 +64,11 @@ traceroute_run() {
   if [ -n "$TARGET" ] && [ "$QUICK" -eq 0 ]; then
     hdr "Traceroute to $TARGET"
     local tt_out
-    tt_out="$(with_timeout 25 traceroute -n -q 1 -w 2 -m 18 "$TARGET" 2>/dev/null)"
+    if [[ "$TARGET" == *":"* ]] && command -v traceroute6 >/dev/null 2>&1; then
+      tt_out="$(with_timeout 25 traceroute6 -n -q 1 -w 2 -m 18 "$TARGET" 2>/dev/null || true)"
+    else
+      tt_out="$(with_timeout 25 traceroute -n -q 1 -w 2 -m 18 "$TARGET" 2>/dev/null || true)"
+    fi
     printf '%s\n' "$tt_out" | sed 's/^/  /' | log_pipe
     parsed="$(printf '%s\n' "$tt_out" | _parse_trace_lines)"
     while IFS= read -r line; do

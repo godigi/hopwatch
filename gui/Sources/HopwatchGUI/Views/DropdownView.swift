@@ -53,6 +53,14 @@ struct DropdownView: View {
 
                 statusHeroSection
 
+                if let verification = coordinator.recoveryVerification {
+                    RecoveryVerificationBanner(
+                        verification: verification,
+                        onRetry: { coordinator.retryRecoveryVerification() },
+                        onDismiss: { coordinator.dismissRecoveryVerification() }
+                    )
+                }
+
                 connectionRouteSection
 
                 heartbeatSection
@@ -159,6 +167,7 @@ struct DropdownView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Dismiss")
+                .accessibilityLabel("Dismiss location reminder")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -715,15 +724,135 @@ struct DropdownView: View {
         "Jitter"
     }
 
+    private var isStageCritical: Bool {
+        switch stage {
+        case .noLink:
+            return true
+        case .watching(let sev):
+            return sev == .critical
+        case .degraded(let deg):
+            return deg.isCritical
+        case .alerted(let alert):
+            return alert.severityRank >= 3
+        default:
+            return false
+        }
+    }
+
+    private var threeTierRouteHealth: RouteWarningResolver.ThreeTierHealth {
+        let sample = coordinator.liveSample
+        let freshSnap = coordinator.freshNetworkRunSnapshot
+        let txRate: Double? = sample?.wifi?.txRate.map(Double.init) ?? freshSnap?.wifi?.txRate.flatMap(Double.init)
+        return RouteWarningResolver.resolveThreeTierHealth(
+            route: routeWarningResult,
+            linkDown: linkDown,
+            macKnown: sample != nil && !coordinator.latestSampleIsStale,
+            routerMeasured: sample?.gateway.rttAvgMs != nil,
+            internetMeasured: sample?.internet.rttAvgMs != nil || sample?.tcp.anyOk == true,
+            isWiFi: coordinator.linkIsWiFi,
+            gwLoss: sample?.gateway.lossPct,
+            inetLoss: sample?.internet.lossPct,
+            wifiTxRateMbps: txRate,
+            wifiRSSI: resolvedRSSI,
+            isCriticalStage: isStageCritical,
+            firedRules: firedRules,
+            gatewayPingFiltered: lossFiltering.filters(.gateway),
+            internetPingFiltered: lossFiltering.filters(.internet)
+        )
+    }
+
+    private func buildHopInspectors(health: RouteWarningResolver.ThreeTierHealth) -> (mac: HopInspectorModel, router: HopInspectorModel, internet: HopInspectorModel) {
+        let sample = coordinator.liveSample
+        let freshSnap = coordinator.freshNetworkRunSnapshot
+        let isWiFi = coordinator.linkIsWiFi
+
+        var macRows: [HopInspectorModel.Row] = []
+        macRows.append(.init(label: "Interface", value: sample?.link.interface ?? (isWiFi ? "Wi-Fi" : "Ethernet")))
+        if let ip = sample?.link.ip, !ip.isEmpty {
+            macRows.append(.init(label: "Local IP", value: ip))
+        }
+        if isWiFi {
+            if let ssid = coordinator.wifiDisplayName {
+                macRows.append(.init(label: "Network", value: ssid))
+            }
+            if let rssi = resolvedRSSI {
+                macRows.append(.init(label: "Signal", value: "\(rssi) dBm", isWarning: rssi <= DiagnosticThresholds.shared.wifiRssiWeakDbm, isCritical: rssi <= -82))
+            }
+            if let snr = sample?.wifi?.snr ?? freshSnap?.wifi?.snr {
+                macRows.append(.init(label: "SNR", value: "\(snr) dB", isWarning: snr < DiagnosticThresholds.shared.snrLowDb))
+            }
+            if let tx = sample?.wifi?.txRate.map(Double.init) ?? freshSnap?.wifi?.txRate.flatMap(Double.init), tx > 0 {
+                macRows.append(.init(label: "TX rate", value: "\(Int(tx.rounded())) Mbps", isWarning: tx <= Double(DiagnosticThresholds.shared.wifiTxCollapseMbps), isCritical: tx <= 10))
+            }
+            if let band = resolvedBand {
+                macRows.append(.init(label: "Band", value: band))
+            }
+        }
+        let macModel = HopInspectorModel(
+            title: "This Mac",
+            subtitle: isWiFi ? "Local wireless link" : "Local wired interface",
+            icon: isWiFi ? "laptopcomputer" : "cable.connector",
+            severity: health.mac,
+            rows: macRows
+        )
+
+        var routerRows: [HopInspectorModel.Row] = []
+        routerRows.append(.init(label: "Gateway IP", value: sample?.link.gateway ?? "—"))
+        routerRows.append(.init(label: "Ping", value: routerPingText, isWarning: health.router == .warning, isCritical: health.router == .critical))
+        if let gwLoss = sample?.gateway.lossPct, !lossFiltering.filters(.gateway) {
+            routerRows.append(.init(label: "Packet loss", value: "\(Int(gwLoss.rounded()))%", isWarning: gwLoss >= DiagnosticThresholds.shared.lossWarnPct, isCritical: gwLoss >= DiagnosticThresholds.shared.lossCritPct))
+        }
+        if let gwJitter = sample?.gateway.rttJitterMs {
+            routerRows.append(.init(label: "Jitter", value: "\(Int(gwJitter.rounded())) ms", isWarning: gwJitter >= DiagnosticThresholds.shared.jitterWarnMs))
+        }
+        let routerModel = HopInspectorModel(
+            title: "Router",
+            subtitle: "Local network gateway",
+            icon: "network",
+            severity: health.router,
+            rows: routerRows,
+            actionTitle: (!linkDown && coordinator.routerAdminAvailable && routerAdminURL != nil) ? "Open router admin" : nil,
+            actionURL: (!linkDown && coordinator.routerAdminAvailable) ? routerAdminURL : nil
+        )
+
+        var inetRows: [HopInspectorModel.Row] = []
+        inetRows.append(.init(label: "Ping", value: internetPingText, isWarning: health.internet == .warning, isCritical: health.internet == .critical))
+        if let inetLoss = sample?.internet.lossPct, !lossFiltering.filters(.internet) {
+            inetRows.append(.init(label: "Packet loss", value: "\(Int(inetLoss.rounded()))%", isWarning: inetLoss >= DiagnosticThresholds.shared.lossWarnPct, isCritical: inetLoss >= DiagnosticThresholds.shared.lossCritPct))
+        }
+        if let inetJitter = sample?.internet.rttJitterMs {
+            inetRows.append(.init(label: "Jitter", value: "\(Int(inetJitter.rounded())) ms", isWarning: inetJitter >= DiagnosticThresholds.shared.jitterWarnMs))
+        }
+        if let dnsMs = sample?.dns.elapsedMs {
+            inetRows.append(.init(label: "DNS lookup", value: "\(Int(dnsMs.rounded())) ms"))
+        }
+        if let ip = publicIP, !linkDown {
+            inetRows.append(.init(label: "Public IP", value: ip))
+        }
+        if let isp = sample?.publicInfo.isp ?? coordinator.lastKnownPublicInfo?.isp, !isp.isEmpty, !linkDown {
+            inetRows.append(.init(label: "ISP", value: isp))
+        }
+        let inetModel = HopInspectorModel(
+            title: "Internet",
+            subtitle: countryNameString ?? "Upstream broadband",
+            icon: "globe",
+            severity: health.internet,
+            rows: inetRows
+        )
+        return (macModel, routerModel, inetModel)
+    }
+
     private var connectionRouteSection: some View {
         let isWiFi = coordinator.linkIsWiFi
         let linkUp = !linkDown
         let cadence = coordinator.liveSample?.status.cadenceS ?? Defaults.fastInterval
+        let health = threeTierRouteHealth
+        let inspectors = buildHopInspectors(health: health)
 
         return ConnectionRouteView(
             wifiReadingLabel: !linkUp ? "Network link" : (isWiFi ? "Wi-Fi signal" : "Interface link"),
             wifiReadingValue: !linkUp ? NoLinkCopy.linkReading : (isWiFi ? wifiCell.value : (coordinator.liveSample == nil ? "—" : "Connected")),
-            wifiReadingTint: !linkUp ? .red : (isWiFi ? wifiCell.tint : (coordinator.liveSample == nil ? Theme.ColorToken.muted : Theme.ColorToken.green)),
+            wifiReadingTint: !linkUp ? Theme.ColorToken.red : (isWiFi ? wifiCell.tint : (coordinator.liveSample == nil ? Theme.ColorToken.muted : Theme.ColorToken.green)),
             macIcon: !linkUp ? "laptopcomputer" : (isWiFi ? "laptopcomputer" : "cable.connector"),
             macStatusGood: macStatusGood && coordinator.liveSample != nil,
             macDetail: macDetailText,
@@ -766,7 +895,14 @@ struct DropdownView: View {
                       ? "Monitoring paused"
                       : (coordinator.monitor.isRunning
                          ? "Live · every \(cadence) seconds"
-                         : "Monitoring off")))
+                         : "Monitoring off"))),
+            macSeverity: health.mac,
+            routerSeverity: health.router,
+            internetSeverity: health.internet,
+            wifiLegPill: health.wifiLegPill,
+            macInspector: inspectors.mac,
+            routerInspector: inspectors.router,
+            internetInspector: inspectors.internet
         )
     }
 
@@ -785,6 +921,9 @@ struct DropdownView: View {
         if linkDown { return Theme.ColorToken.muted }
         if lossFiltering.filters(.gateway) || coordinator.liveSample?.gateway.rttAvgMs == nil {
             return Theme.ColorToken.muted
+        }
+        if threeTierRouteHealth.router == .critical {
+            return Theme.ColorToken.red
         }
         let rtt = coordinator.liveSample?.gateway.rttAvgMs ?? 0
         if routerWarn || rtt >= 25.0 {
@@ -807,6 +946,9 @@ struct DropdownView: View {
 
     private var internetPingTint: Color {
         if linkDown { return Theme.ColorToken.muted }
+        if threeTierRouteHealth.internet == .critical {
+            return Theme.ColorToken.red
+        }
         if internetWarn {
             return Theme.ColorToken.amber
         }
@@ -864,6 +1006,7 @@ struct DropdownView: View {
         if linkDown { return NoLinkCopy.nodeDetail }
         if isMonitoringPaused { return "Paused" }
         if coordinator.latestSampleIsStale { return StaleSampleCopy.unknownValue }
+        if isCaptivePortalActive { return "Sign-in required" }
         guard coordinator.liveSample?.internet.lossPct != nil else {
             return coordinator.liveSample?.tcp.anyOk == true ? "Web reachable" : "Checking…"
         }

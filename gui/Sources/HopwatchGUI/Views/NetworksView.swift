@@ -422,9 +422,10 @@ struct NetworksView: View {
             VStack(alignment: .leading, spacing: 14) {
                 networkHeader(net)
                 if let toast = exportToast {
+                    let isError = toast.hasPrefix("Export failed")
                     HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Theme.ColorToken.green)
+                        Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(isError ? Theme.ColorToken.red : Theme.ColorToken.green)
                             .font(.system(size: 11))
                         Text(toast)
                             .font(.system(size: 11, weight: .semibold))
@@ -434,7 +435,7 @@ struct NetworksView: View {
                     .padding(.vertical, 4)
                     .background(Theme.ColorToken.nodeBackground)
                     .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(Theme.ColorToken.line, lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(isError ? Theme.ColorToken.red.opacity(0.4) : Theme.ColorToken.line, lineWidth: 1))
                 }
                 networkNotesCard(net)
                 NetworkDetailCard(memory: mem, comparison: comp, showHeader: false, showCardTitle: true)
@@ -709,11 +710,12 @@ struct NetworksView: View {
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
         let name = "\(safeName)-history.csv"
-        if case .saved(let url) = DiagnosticReportSharing.saveFile(
+        switch DiagnosticReportSharing.saveFile(
             content: csv,
             defaultName: name,
             contentType: .commaSeparatedText
         ) {
+        case .saved(let url):
             withAnimation {
                 exportToast = "Saved \(url.lastPathComponent)"
             }
@@ -723,6 +725,18 @@ struct NetworksView: View {
                     exportToast = nil
                 }
             }
+        case .failed(let message):
+            withAnimation {
+                exportToast = "Export failed: \(message)"
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(3.5))
+                withAnimation {
+                    exportToast = nil
+                }
+            }
+        case .cancelled:
+            break
         }
     }
 

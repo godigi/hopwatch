@@ -51,121 +51,148 @@ enum Theme {
     // MARK: - Color tokens
 
     /// Adaptive colors matching docs/design/hopwatch-menu.mockup.html in
-    /// light mode, adapting cleanly to dark mode with system semantic colors.
+    /// light mode, with a deliberate 3-tier dark-mode slate surface hierarchy
+    /// (Canvas `#14161A` < Card `#1E222A` < Elevated Node `#272C36`) and
+    /// WCAG AA verified foreground/background contrast ratios.
     enum ColorToken {
-        static let ink = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.labelColor
-                : NSColor(red: 0x24/255.0, green: 0x32/255.0, blue: 0x48/255.0, alpha: 1.0)
-        }))
+        private static func srgb(_ hex: UInt32, alpha: CGFloat = 1.0) -> NSColor {
+            let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+            let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+            let b = CGFloat(hex & 0xFF) / 255.0
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha)
+        }
 
-        static let muted = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.secondaryLabelColor
-                : NSColor(red: 0x63/255.0, green: 0x71/255.0, blue: 0x87/255.0, alpha: 1.0)
-        }))
+        private static func adaptive(light: NSColor, dark: NSColor) -> NSColor {
+            NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            }
+        }
 
-        static let quiet = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.tertiaryLabelColor
-                : NSColor(red: 0x7b/255.0, green: 0x87/255.0, blue: 0x97/255.0, alpha: 1.0)
-        }))
+        static let inkNS = adaptive(light: srgb(0x243248), dark: srgb(0xEDF1F7))
+        static let mutedNS = adaptive(light: srgb(0x57657A), dark: srgb(0xAEB7C6))
+        static let quietNS = adaptive(light: srgb(0x647185), dark: srgb(0x949FB1))
+        static let lineNS = adaptive(light: srgb(0xE3E8EF), dark: srgb(0x343B48))
 
-        static let line = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.separatorColor
-                : NSColor(red: 0xe3/255.0, green: 0xe8/255.0, blue: 0xef/255.0, alpha: 1.0)
-        }))
+        /// Tier 1 (Canvas): dropdown and dashboard window backdrops.
+        static let dropdownBackgroundNS = adaptive(light: srgb(0xF6F8FB), dark: srgb(0x16191F))
+        static let detailBackgroundNS = adaptive(light: srgb(0xFFFFFF), dark: srgb(0x14161A))
 
-        /// The backdrop for the dropdown menu bar panel.
-        /// Matches `--bg: #f6f8fb` from docs/design/hopwatch-menu.mockup.html in light
-        /// mode, and `windowBackgroundColor` in dark mode.
-        static let dropdownBackground = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.windowBackgroundColor
-                : NSColor(red: 0xf6/255.0, green: 0xf8/255.0, blue: 0xfb/255.0, alpha: 1.0)
-        }))
+        /// Tier 2 (Surface): primary cards, panels, and footers.
+        static let cardBackgroundNS = adaptive(light: srgb(0xF8FAFC), dark: srgb(0x1E222A))
+        static let footerBackgroundNS = adaptive(light: srgb(0xF5F7FA), dark: srgb(0x191C23))
 
-        static let cardBackground = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.quaternarySystemFill
-                : NSColor(red: 0xf8/255.0, green: 0xfa/255.0, blue: 0xfc/255.0, alpha: 1.0)
-        }))
+        /// Tier 3 (Elevated): interactive hop nodes, pills, and floating controls.
+        static let nodeBackgroundNS = adaptive(light: srgb(0xFFFFFF), dark: srgb(0x272C36))
+        static let neutralWashNS = adaptive(light: srgb(0xEEF1F5), dark: srgb(0x262B35))
 
-        static let footerBackground = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.tertiarySystemFill
-                : NSColor(red: 0xf5/255.0, green: 0xf7/255.0, blue: 0xfa/255.0, alpha: 1.0)
-        }))
+        /// Semantic status accents & opaque dark washes (avoids washed-out translucent mud).
+        static let blueNS = adaptive(light: srgb(0x2865D9), dark: srgb(0x60A5FA))
+        static let blueWashNS = adaptive(light: srgb(0xEDF3FF), dark: srgb(0x192942))
 
-        static let nodeBackground = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.windowBackgroundColor
-                : NSColor.white
-        }))
+        static let greenNS = adaptive(light: srgb(0x257962), dark: srgb(0x34D399))
+        static let greenWashNS = adaptive(light: srgb(0xE9F5EF), dark: srgb(0x163128))
 
-        /// Explicit opaque backdrop for NavigationSplitView detail panes so
-        /// translucent `cardBackground` layers remain legible across light/dark modes
-        /// and offscreen snapshots.
-        static let detailBackground = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor(calibratedWhite: 0.11, alpha: 1.0)
-                : NSColor.white
-        }))
+        static let amberNS = adaptive(light: srgb(0x95600F), dark: srgb(0xFBBF24))
+        static let amberWashNS = adaptive(light: srgb(0xFFF5E3), dark: srgb(0x322614))
 
-        static let blue = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.systemBlue
-                : NSColor(red: 0x28/255.0, green: 0x65/255.0, blue: 0xd9/255.0, alpha: 1.0)
-        }))
+        static let redNS = adaptive(light: srgb(0xAE3E36), dark: srgb(0xF87171))
+        static let redWashNS = adaptive(light: srgb(0xFDEBEA), dark: srgb(0x351A1C))
 
-        static let green = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.systemGreen
-                : NSColor(red: 0x25/255.0, green: 0x79/255.0, blue: 0x62/255.0, alpha: 1.0)
-        }))
+        static let ink = Color(nsColor: inkNS)
+        static let muted = Color(nsColor: mutedNS)
+        static let quiet = Color(nsColor: quietNS)
+        static let line = Color(nsColor: lineNS)
+        static let dropdownBackground = Color(nsColor: dropdownBackgroundNS)
+        static let cardBackground = Color(nsColor: cardBackgroundNS)
+        static let footerBackground = Color(nsColor: footerBackgroundNS)
+        static let nodeBackground = Color(nsColor: nodeBackgroundNS)
+        static let detailBackground = Color(nsColor: detailBackgroundNS)
+        static let blue = Color(nsColor: blueNS)
+        static let green = Color(nsColor: greenNS)
+        static let greenWash = Color(nsColor: greenWashNS)
+        static let amber = Color(nsColor: amberNS)
+        static let amberWash = Color(nsColor: amberWashNS)
+        static let neutralWash = Color(nsColor: neutralWashNS)
+        static let blueWash = Color(nsColor: blueWashNS)
+        static let red = Color(nsColor: redNS)
+        static let redWash = Color(nsColor: redWashNS)
+    }
 
-        static let greenWash = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.systemGreen.withAlphaComponent(0.18)
-                : NSColor(red: 0xe9/255.0, green: 0xf5/255.0, blue: 0xef/255.0, alpha: 1.0)
-        }))
+    // MARK: - Automated WCAG Contrast & Elevation Audit (V3)
 
-        static let amber = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.systemOrange
-                : NSColor(red: 0x95/255.0, green: 0x60/255.0, blue: 0x0f/255.0, alpha: 1.0)
-        }))
+    enum Contrast {
+        struct AuditCheck: Sendable {
+            let label: String
+            let ratio: Double
+            let minimum: Double
+            var passed: Bool { ratio >= minimum }
+        }
 
-        static let amberWash = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.systemOrange.withAlphaComponent(0.18)
-                : NSColor(red: 0xff/255.0, green: 0xf5/255.0, blue: 0xe3/255.0, alpha: 1.0)
-        }))
+        static func resolvedSRGB(_ color: NSColor, dark: Bool) -> (r: Double, g: Double, b: Double) {
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            var resolved = color
+            appearance?.performAsCurrentDrawingAppearance {
+                resolved = color.usingColorSpace(.sRGB) ?? color
+            }
+            return (
+                Double(resolved.redComponent),
+                Double(resolved.greenComponent),
+                Double(resolved.blueComponent)
+            )
+        }
 
-        static let neutralWash = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.quaternarySystemFill
-                : NSColor(red: 0xee/255.0, green: 0xf1/255.0, blue: 0xf5/255.0, alpha: 1.0)
-        }))
+        static func relativeLuminance(of color: NSColor, dark: Bool) -> Double {
+            let (r, g, b) = resolvedSRGB(color, dark: dark)
+            func linearize(_ c: Double) -> Double {
+                c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+        }
 
-        static let blueWash = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.systemBlue.withAlphaComponent(0.18)
-                : NSColor(red: 0xed/255.0, green: 0xf3/255.0, blue: 0xff/255.0, alpha: 1.0)
-        }))
+        static func ratio(foreground: NSColor, background: NSColor, dark: Bool) -> Double {
+            let l1 = relativeLuminance(of: foreground, dark: dark)
+            let l2 = relativeLuminance(of: background, dark: dark)
+            let lighter = max(l1, l2)
+            let darker = min(l1, l2)
+            return (lighter + 0.05) / (darker + 0.05)
+        }
 
-        static let red = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.systemRed
-                : NSColor(red: 0xb9/255.0, green: 0x4b/255.0, blue: 0x43/255.0, alpha: 1.0)
-        }))
+        /// Verifies WCAG AA (>= 4.5:1) contrast for primary, muted, quiet, and semantic
+        /// foreground tokens on their surfaces in both light and dark modes.
+        static func auditTokenContrast() -> [AuditCheck] {
+            var checks: [AuditCheck] = []
+            for isDark in [false, true] {
+                let mode = isDark ? "dark" : "light"
+                let pairs: [(String, NSColor, NSColor, Double)] = [
+                    ("ink on detailBackground", ColorToken.inkNS, ColorToken.detailBackgroundNS, 4.5),
+                    ("ink on cardBackground", ColorToken.inkNS, ColorToken.cardBackgroundNS, 4.5),
+                    ("ink on nodeBackground", ColorToken.inkNS, ColorToken.nodeBackgroundNS, 4.5),
+                    ("muted on cardBackground", ColorToken.mutedNS, ColorToken.cardBackgroundNS, 4.5),
+                    ("muted on dropdownBackground", ColorToken.mutedNS, ColorToken.dropdownBackgroundNS, 4.5),
+                    ("muted on nodeBackground", ColorToken.mutedNS, ColorToken.nodeBackgroundNS, 4.5),
+                    ("quiet on cardBackground", ColorToken.quietNS, ColorToken.cardBackgroundNS, 4.5),
+                    ("green on greenWash", ColorToken.greenNS, ColorToken.greenWashNS, 4.5),
+                    ("amber on amberWash", ColorToken.amberNS, ColorToken.amberWashNS, 4.5),
+                    ("red on redWash", ColorToken.redNS, ColorToken.redWashNS, 4.5),
+                    ("blue on blueWash", ColorToken.blueNS, ColorToken.blueWashNS, 4.5),
+                ]
+                for (name, fg, bg, minRatio) in pairs {
+                    let r = ratio(foreground: fg, background: bg, dark: isDark)
+                    checks.append(AuditCheck(label: "[\(mode)] \(name)", ratio: r, minimum: minRatio))
+                }
+            }
+            return checks
+        }
 
-        static let redWash = Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.systemRed.withAlphaComponent(0.18)
-                : NSColor(red: 0xfd/255.0, green: 0xeb/255.0, blue: 0xea/255.0, alpha: 1.0)
-        }))
+        /// Verifies dark mode maintains a strictly monotonic 3-tier surface hierarchy:
+        /// Tier 1 Canvas (`detailBackground`) < Tier 2 Card (`cardBackground`) < Tier 3 Node (`nodeBackground`).
+        static func darkElevationHierarchyIsDistinct() -> Bool {
+            let canvas = relativeLuminance(of: ColorToken.detailBackgroundNS, dark: true)
+            let card = relativeLuminance(of: ColorToken.cardBackgroundNS, dark: true)
+            let node = relativeLuminance(of: ColorToken.nodeBackgroundNS, dark: true)
+            let border = relativeLuminance(of: ColorToken.lineNS, dark: true)
+            return canvas < card && card < node && node < border
+        }
     }
 
     /// The opacity every hand-rolled card multiplied `.quaternary` by.
@@ -270,7 +297,7 @@ extension StageResolver.PillTone {
         switch self {
         case .green: return Theme.ColorToken.green
         case .amber: return Theme.ColorToken.amber
-        case .red:   return .red
+        case .red:   return Theme.ColorToken.red
         case .blue:  return Theme.ColorToken.blue
         case .muted: return Theme.ColorToken.muted
         }

@@ -203,6 +203,11 @@ final class HopwatchCoordinator {
 
     var repairOutcome: RepairOutcome?
     var repairTask: Task<Void, Never>?
+    var recoveryVerification: RecoveryVerification?
+    var recoveryVerificationTask: Task<Void, Never>?
+    var recoveryProbeInterval: Duration = .seconds(2)
+    var recoveryMaxAttempts: Int = 15
+    var recoveryRecoveredDisplayDuration: Duration = .seconds(10)
     var staleEpoch = 0
     var staleWatchTask: Task<Void, Never>?
     var stalenessSuspended = false
@@ -303,6 +308,8 @@ final class HopwatchCoordinator {
         staleWatchTask?.cancel()
         repairTask?.cancel()
         repairTask = nil
+        recoveryVerificationTask?.cancel()
+        recoveryVerificationTask = nil
         for token in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(token)
         }
@@ -483,6 +490,7 @@ final class HopwatchCoordinator {
             }
         }
         evaluateResolutions(sample: sample)
+        checkRecoveryVerificationOnSample(sample)
         considerInvestigationBurst(sample)
         considerAutoReconnect(sample)
 

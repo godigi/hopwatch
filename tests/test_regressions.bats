@@ -395,3 +395,99 @@ assert all(e["verdict"] == "good" for e in out), out
   [ "${#DIAG[@]}" -eq 0 ]
   [ "$MAX_SEVERITY" -eq 0 ]
 }
+
+@test "emit_json build_tcp_reach splits IPv6 literal targets on the last colon" {
+  run env NETDIAG_TCP_REACH_LINES=$'1.1.1.1:443|OK|12\n2606:4700:4700::1111:443|OK|18\n' \
+    python3 "$REPO/helpers/emit_json.py"
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | python3 -c '
+import json, sys
+rows = json.load(sys.stdin)["tcp_reach"]
+assert len(rows) == 2, rows
+assert rows[1]["host"] == "2606:4700:4700::1111", rows[1]
+assert rows[1]["port"] == 443, rows[1]
+assert rows[1]["ok"] is True, rows[1]
+assert rows[1]["elapsed_ms"] == 18.0, rows[1]
+'
+}
+
+@test "traceroute _parse_trace_lines parses IPv6 hops alongside IPv4 hops" {
+  # shellcheck source=../lib/traceroute.sh
+  . "$REPO/lib/traceroute.sh"
+  local sample=$' 1  2606:4700:4700::1  4.123 ms\n 2  *\n 3  2606:4700:4700::1111  14.567 ms\n'
+  run _parse_trace_lines <<<"$sample"
+  [ "$status" -eq 0 ]
+  [ "$output" = $'1|2606:4700:4700::1|4.123\n2||\n3|2606:4700:4700::1111|14.567' ]
+}
+
+@test "wan_diagnosis_run does not mistake dual-stack IPv4+IPv6 for WAN-1b CGNAT" {
+  # shellcheck source=../lib/wan.sh
+  . "$REPO/lib/wan.sh"
+  WAN_DOUBLE_NAT=0
+  WAN_NAT_ISP_COUNT=0
+  WAN_LB_ACTIVE=0
+  WAN_LB_ASNS="AS13335"
+  WAN_LB_IPS="203.0.113.42 2001:db8:77::5"
+  DIAG=(); DIAG_SEV=(); DIAG_RULE=(); MAX_SEVERITY=0
+
+  wan_diagnosis_run
+  [ "${#DIAG[@]}" -eq 0 ]
+
+  WAN_LB_IPS="198.51.100.10 198.51.100.11"
+  wan_diagnosis_run
+  [ "${#DIAG[@]}" -eq 1 ]
+  [ "${DIAG_RULE[0]}" = "WAN-1b" ]
+}
+
+@test "path_parse_network_extensions ignores terminated and uninstalled extensions" {
+  # shellcheck source=../lib/path.sh
+  . "$REPO/lib/path.sh"
+  local input=$'--- com.apple.system_extension.network_extension\nenabled\tactive\tteamID\tbundleID (version)\tname\t[state]\n*\t*\tTEAM1\tcom.example.active (1.0/1)\tActive Filter\t[activated enabled]\n\t\tTEAM2\tcom.example.removed (1.0/1)\tOld Filter\t[terminated waiting to uninstall on reboot]\n\t\tTEAM3\tcom.example.gone (1.0/1)\tGone Filter\t[uninstalled]\n'
+  run path_parse_network_extensions "$input"
+  [ "$status" -eq 0 ]
+  [ "$output" = "com.example.active" ]
+}
+
+@test "--help lists restart-lookups repair and does not duplicate --install-recorder" {
+  run "$REPO/bin/hopwatch" --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"restart-lookups"* ]]
+  local count
+  count="$(printf '%s\n' "$output" | grep -c -- '--install-recorder')"
+  [ "$count" -eq 1 ]
+}
+
+@test "D7 diagnosis uses singular pronoun for one domain and plural for multiple domains" {
+  # shellcheck source=../lib/diagnosis.sh
+  . "$REPO/lib/diagnosis.sh"
+  GATEWAY="192.168.1.1"
+  PUBLIC_OK=1
+  PUBLIC_CHECKED=1
+  GW_LOSS=0
+  DNS_OK=1
+  DNS_SYS_FAIL=1
+
+  DNS_SYS_FAIL_NAMES="apple.com"
+  DIAG=(); DIAG_SEV=(); DIAG_RULE=(); MAX_SEVERITY=0
+  diagnosis_run >/dev/null
+  [[ "${DIAG[0]}" == *"failing to look it up"* ]]
+
+  DNS_SYS_FAIL_NAMES="apple.com, cloudflare.com"
+  DIAG=(); DIAG_SEV=(); DIAG_RULE=(); MAX_SEVERITY=0
+  diagnosis_run >/dev/null
+  [[ "${DIAG[0]}" == *"failing to look them up"* ]]
+}
+
+@test "_parse_trace_lines preserves scoped IPv6 link-local addresses" {
+  # shellcheck source=../lib/traceroute.sh
+  . "$REPO/lib/traceroute.sh"
+  run _parse_trace_lines <<'EOF'
+ 1  fe80::1%en0  4.123 ms
+ 2  2001:4860:4860::8888  12.456 ms
+ 3  *
+EOF
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "1|fe80::1%en0|4.123" ]
+  [ "${lines[1]}" = "2|2001:4860:4860::8888|12.456" ]
+  [ "${lines[2]}" = "3||" ]
+}

@@ -537,11 +537,15 @@ enum VisualAuditMode {
         capture(id: "01-healthy", title: "Healthy baseline + Dashboard tabs (Light & Dark + Full Overview)", alsoDark: true, alsoHome: true, alsoFullHome: true, alsoDarkDashboard: true, extraTabs: [.trends, .networks, .settings]) {
             let s = coordinator.currentStage(monitoringEnabled: true)
             let p = StageResolver.statusPill(for: s)
+            let contrastChecks = Theme.Contrast.auditTokenContrast()
+            let contrastFailures = contrastChecks.filter { !$0.passed }
             return [
                 ("stage is healthy", s == .healthy),
                 ("pill is Watching (green)", p.text == "Watching" && p.tone == .green),
                 ("health is .healthy", coordinator.currentHealth == .healthy),
                 ("no degraded experience", coordinator.currentDegradedExperience == nil),
+                ("dark mode 3-tier elevation hierarchy is distinct", Theme.Contrast.darkElevationHierarchyIsDistinct()),
+                ("all light & dark WCAG AA color token pairs pass (>= 4.5:1)", contrastFailures.isEmpty),
             ]
         }
 
@@ -784,8 +788,10 @@ enum VisualAuditMode {
         capture(id: "11-captive-portal", title: "Captive portal sign-in required CP-1") {
             let s = coordinator.currentStage(monitoringEnabled: true)
             let p = StageResolver.statusPill(for: s)
+            let items = coordinator.currentSuitabilityItems
             return [
                 ("pill is Degraded/Problem (not Watching)", p.text != "Watching" && p.tone != .green),
+                ("suitability tiles show Sign-in required (not packet loss)", !items.isEmpty && items.allSatisfy { $0.status == "Sign-in required" && $0.metric == "Captive portal" }),
             ]
         }
 
@@ -909,7 +915,7 @@ enum VisualAuditMode {
         let cy3CooldownBlocked = !coordinator.canStartAlertTriggeredScanForTesting
         let cy3Pill = StageResolver.statusPill(for: coordinator.currentStage(monitoringEnabled: true))
 
-        // Ease from Critical -> Partial Recovery 10% residual loss (severity ok, no reset!) -> Problem (red) + .critical dot, still no scan loop!
+        // Ease from Critical -> Partial Recovery 10% residual loss (severity ok, no reset!) -> Degraded (amber) + .warning dot (LOSS_WARN_PCT = 10%), still no scan loop!
         simNow = baseCycleNow.addingTimeInterval(80)
         coordinator.alerts.invalidateConnection()
         let cy4 = makeSample(seq: 204, gwRtt: 15, gwLoss: 10, gwJitter: 5, inetRtt: 34, inetLoss: 10, inetJitter: 6, topJitter: 6, severity: "ok", rules: [])
@@ -933,7 +939,7 @@ enum VisualAuditMode {
             return [
                 ("step 2 bg scan kept 60ms live data + amber Degraded pill", cy2PreScanOk),
                 ("step 3 escalation blocked repeat scan & showed Problem red", cy3CooldownBlocked && cy3Pill.text == "Problem" && cy3Pill.tone == .red),
-                ("step 4 post-loss 10% kept Problem red + critical dot (never Watching)", cy4Pill.text == "Problem" && cy4Pill.tone == .red && cy4Health == .critical),
+                ("step 4 post-loss 10% kept Degraded amber + warning dot (never Watching)", cy4Pill.text == "Degraded" && cy4Pill.tone == .amber && cy4Health == .warning),
                 ("step 5 clean recovery restored green Watching pill", p.text == "Watching" && p.tone == .green),
                 ("120s clean run reset alert-triggered cooldown", coordinator.canStartAlertTriggeredScanForTesting),
             ]
@@ -1017,6 +1023,8 @@ enum VisualAuditMode {
                 )
             )
             let browsing = w4Items.first { $0.id == "browsing" }
+            let vpn = w4Items.first { $0.id == "vpn" }
+            let streaming = w4Items.first { $0.id == "streaming" }
             let unScannedCh = DashboardCheckEvidence.wifiChannel(snapshot: nil, channel: "44", fallbackChannel: "")
             return [
                 ("wifi.txRate decodes as 6 Mbps", coordinator.liveSample?.wifi?.txRate == 6),
@@ -1024,6 +1032,8 @@ enum VisualAuditMode {
                 ("pill is Degraded (amber)", p.text == "Degraded" && p.tone == .amber),
                 ("health is .warning", coordinator.currentHealth == .warning),
                 ("browsing W4 consequence is concise", (browsing?.consequence.count ?? 99) <= 54),
+                ("vpn W4 metric says Slow Wi-Fi (not High jitter)", vpn?.metric == "Slow Wi-Fi"),
+                ("streaming W4 metric says Slow Wi-Fi (not Route check)", streaming?.metric == "Slow Wi-Fi"),
                 ("known channel without scan says Not scanned", unScannedCh.badge?.label == "Not scanned"),
             ]
         }
@@ -1034,9 +1044,9 @@ enum VisualAuditMode {
           "version": "\(AppVersion.display)",
           "timestamp": "\(ISO8601DateFormatter().string(from: Date()))",
           "run_mode": "full",
-          "interface": { "name": "en0", "type": "Wi-Fi", "ip": "192.168.1.42" },
+          "interface": { "name": "en0", "type": "wifi", "ip": "192.168.1.42" },
           "network": { "id": "\(simNetworkID)", "ssid": "\(simNetworkName)" },
-          "wifi": { "ssid": "\(simNetworkName)", "rssi": -58, "noise": -92, "snr": 34, "band": "5 GHz", "channel": "44", "phy": "802.11ax", "tx_rate": 866 },
+          "wifi": { "ssid": "\(simNetworkName)", "rssi": -58, "noise": -92, "snr": 34, "band": "5 GHz", "channel": "44", "phy": "802.11ax", "tx_rate": "866" },
           "gateway": { "ip": "192.168.1.1", "rtt_avg_ms": 5.2, "rtt_jitter_ms": 1.1, "loss_pct": 0.0 },
           "internet_latency": { "targets": ["1.1.1.1", "8.8.8.8"], "rtt_avg_ms": 18.4, "rtt_jitter_ms": 1.6, "loss_pct": 0.0, "loss_pct_alt": 0.0 },
           "public": { "ip": "118.69.120.44", "isp": "Viettel Corporation", "country": "VN" },
@@ -1045,7 +1055,7 @@ enum VisualAuditMode {
             { "server": "8.8.8.8", "ok": true, "elapsed_ms": 17.5 }
           ],
           "bufferbloat": { "gw_delta_ms": 4.0, "gw_grade": "A", "inet_delta_ms": 8.5, "inet_grade": "A" },
-          "mtu": { "pmtu": 1500, "fragmentation_needed": false },
+          "mtu": { "effective": 1500, "fragmentation_needed": false },
           "speedtest": { "down_mbps": 425.0, "up_mbps": 68.0, "latency_ms": 14.0, "jitter_ms": 1.5, "server": "Viettel HCMC" },
           "wifi_scan": { "current_channel": "44", "neighbour_count": 3, "current_channel_neighbours": 0 },
           "tcp_reach": [
@@ -1126,6 +1136,7 @@ enum VisualAuditMode {
             return [
                 ("decoded full RunSnapshot version matches", sampleSnapshot.version == AppVersion.display),
                 ("decoded sample includes speedtest & wifi_scan", sampleSnapshot.speedtest?.downMbps == 425.0 && sampleSnapshot.wifiScan?.neighbourCount == 3),
+                ("decoded sample wifi & hop attribution identify Wi-Fi (not Ethernet)", sampleSnapshot.wifi?.txRate == "866" && !HopAttributionResolver.resolve(snapshot: sampleSnapshot).isWired),
             ]
         }
 
@@ -1246,7 +1257,7 @@ enum VisualAuditMode {
             defer: false
         )
         window.isOpaque = true
-        window.backgroundColor = isDark ? NSColor(calibratedWhite: 0.11, alpha: 1.0) : .white
+        window.backgroundColor = isDark ? Theme.ColorToken.detailBackgroundNS : .white
         window.appearance = targetAppearance
         hosting.appearance = window.appearance
         hosting.frame = NSRect(origin: .zero, size: size)

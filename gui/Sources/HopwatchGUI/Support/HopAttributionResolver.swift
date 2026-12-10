@@ -143,7 +143,7 @@ public enum HopAttributionResolver {
     /// hop health here, the support summary's rating and its isolation
     /// bullets, so a single report cannot call one signal both "Fair" and
     /// "Weak".
-    static let weakWifiSignalDBm = -75
+    static var weakWifiSignalDBm: Int { DiagnosticThresholds.shared.wifiRssiWeakDbm }
 
     /// Whether the catalog files `ruleID` under the router: the rule's fixer is
     /// the router, or the rule judges the router measurement. Used to decide
@@ -390,7 +390,11 @@ public enum HopAttributionResolver {
 
     static func resolve(snapshot: RunSnapshot, fallbackRSSI: Int? = nil, recentRoamed: Bool = false) -> Result {
         let rules = snapshot.diagnosis.compactMap(\.rule)
+        let ifaceType = snapshot.interfaceInfo.type?.lowercased()
         let isWifi = snapshot.wifi != nil
+            || ifaceType == "wifi"
+            || ifaceType == "wi-fi"
+            || (snapshot.network.id?.hasPrefix("wifi:") ?? false)
         var res = resolve(
             rules: rules,
             isWifi: isWifi,

@@ -316,6 +316,7 @@ struct ActivityRow: View {
 
     private var tagText: String? {
         if entry.kind == "rule-cleared" { return "Resolved" }
+        if entry.kind == "repair" { return "Action" }
         if entry.kind == "gap" { return "Sleep" }
         if let sev = severity {
             switch sev {
@@ -398,6 +399,10 @@ enum EventStyle {
             return "exclamationmark.triangle.fill"
         case "rule-cleared":
             return "checkmark.circle.fill"
+        case "repair":
+            return "wrench.and.screwdriver.fill"
+        case "monitor-started":
+            return "play.circle.fill"
         case "gap":
             return "moon.fill"
         default:
@@ -428,6 +433,7 @@ enum EventStyle {
             default: return .red
             }
         case "rule-cleared": return .green
+        case "repair": return .blue
         case "vpn-disconnected": return .orange
         default: return .secondary
         }
@@ -509,6 +515,7 @@ struct MenuHeaderView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Settings")
+                .accessibilityLabel("Open Settings")
             }
         }
         .padding(.horizontal, 20)
@@ -788,6 +795,59 @@ struct ConnectionRouteView: View {
 
     let cadenceText: String
 
+    // Unified 3-tier hop severities, inline Wi-Fi bottleneck pill, and click-to-inspect models (V1)
+    var macSeverity: RouteWarningResolver.HopSeverity? = nil
+    var routerSeverity: RouteWarningResolver.HopSeverity? = nil
+    var internetSeverity: RouteWarningResolver.HopSeverity? = nil
+    var wifiLegPill: RouteWarningResolver.HopLegPill? = nil
+    var macInspector: HopInspectorModel? = nil
+    var routerInspector: HopInspectorModel? = nil
+    var internetInspector: HopInspectorModel? = nil
+
+    private enum InspectedHop: Equatable { case mac, router, internet }
+    @State private var inspectedHop: InspectedHop? = nil
+
+    private var effectiveMacSeverity: RouteWarningResolver.HopSeverity {
+        if let macSeverity { return macSeverity }
+        if linkDown { return .down }
+        if !macStatusKnown { return .unknown }
+        return macStatusGood ? .healthy : .warning
+    }
+
+    private var effectiveRouterSeverity: RouteWarningResolver.HopSeverity {
+        if let routerSeverity { return routerSeverity }
+        if linkDown || (!routerStatusGood && !routerWarn) { return .unknown }
+        return routerWarn ? .warning : .healthy
+    }
+
+    private var effectiveInternetSeverity: RouteWarningResolver.HopSeverity {
+        if let internetSeverity { return internetSeverity }
+        if linkDown || (!internetStatusGood && !internetWarn) { return .unknown }
+        return internetWarn ? .warning : .healthy
+    }
+
+    private var firstConnectorColor: Color {
+        if linkDown { return Theme.ColorToken.line }
+        if effectiveMacSeverity == .critical || effectiveRouterSeverity == .critical || wifiLegPill?.severity == .critical {
+            return Theme.ColorToken.red
+        }
+        if effectiveMacSeverity == .warning || effectiveRouterSeverity == .warning || isWifiLaggy || wifiLegPill != nil {
+            return Theme.ColorToken.amber
+        }
+        return Theme.ColorToken.line
+    }
+
+    private var secondConnectorColor: Color {
+        if linkDown { return Theme.ColorToken.line }
+        if effectiveInternetSeverity == .critical {
+            return Theme.ColorToken.red
+        }
+        if effectiveInternetSeverity == .warning || internetWarn {
+            return Theme.ColorToken.amber
+        }
+        return Theme.ColorToken.line
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Meta header row
@@ -830,12 +890,12 @@ struct ConnectionRouteView: View {
                     }
                     .frame(height: 52)
 
-                    hopNode(
+                    inspectableHopNode(
+                        target: .mac,
+                        model: macInspector,
                         icon: macIcon,
-                        isWarning: !macStatusGood,
-                        statusGood: macStatusGood,
-                        flag: nil,
-                        state: linkDown ? .down : (!macStatusKnown ? .unknown : .normal)
+                        severity: effectiveMacSeverity,
+                        flag: nil
                     )
 
                     Text("This Mac")
@@ -862,12 +922,12 @@ struct ConnectionRouteView: View {
                     }
                     .frame(height: 52)
 
-                    hopNode(
+                    inspectableHopNode(
+                        target: .router,
+                        model: routerInspector,
                         icon: "network",
-                        isWarning: routerWarn,
-                        statusGood: routerStatusGood,
-                        flag: nil,
-                        state: linkDown || (!routerStatusGood && !routerWarn) ? .unknown : .normal
+                        severity: effectiveRouterSeverity,
+                        flag: nil
                     )
 
                     Text("Router")
@@ -892,8 +952,8 @@ struct ConnectionRouteView: View {
                         .help("Open router admin page (\(routerAdminURL.absoluteString))")
                     } else {
                         Text(routerDetail)
-                            .font(.system(size: 10))
-                            .foregroundStyle(routerWarn ? Theme.ColorToken.amber : Theme.ColorToken.muted)
+                            .font(.system(size: 10, weight: effectiveRouterSeverity.isFault ? .semibold : .regular))
+                            .foregroundStyle(effectiveRouterSeverity.isFault ? effectiveRouterSeverity.tint : Theme.ColorToken.muted)
                             .lineLimit(1)
                     }
                 }
@@ -909,13 +969,13 @@ struct ConnectionRouteView: View {
                     }
                     .frame(height: 52)
 
-                    let isUnknown = linkDown || (!internetStatusGood && !internetWarn)
-                    hopNode(
+                    let isUnknown = effectiveInternetSeverity == .unknown
+                    inspectableHopNode(
+                        target: .internet,
+                        model: internetInspector,
                         icon: "globe",
-                        isWarning: internetWarn,
-                        statusGood: internetStatusGood,
-                        flag: isUnknown ? nil : countryFlag,
-                        state: isUnknown ? .unknown : .normal
+                        severity: effectiveInternetSeverity,
+                        flag: isUnknown ? nil : countryFlag
                     )
 
                     Text("Internet")
@@ -923,10 +983,10 @@ struct ConnectionRouteView: View {
                         .foregroundStyle(Theme.ColorToken.ink)
                         .padding(.top, 6)
 
-                    if internetWarn {
+                    if effectiveInternetSeverity.isFault {
                         Text(internetDetail)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.ColorToken.amber)
+                            .foregroundStyle(effectiveInternetSeverity.tint)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -975,7 +1035,7 @@ struct ConnectionRouteView: View {
                         path.addLine(to: CGPoint(x: x2 - 28, y: lineY))
                     }
                     .stroke(
-                        (routerWarn || isWifiLaggy) ? Theme.ColorToken.amber : Theme.ColorToken.line,
+                        firstConnectorColor,
                         style: StrokeStyle(lineWidth: 2, dash: [4, 4])
                     )
 
@@ -985,20 +1045,32 @@ struct ConnectionRouteView: View {
                         path.addLine(to: CGPoint(x: x3 - 28, y: lineY))
                     }
                     .stroke(
-                        internetWarn ? Theme.ColorToken.amber : Theme.ColorToken.line,
+                        secondConnectorColor,
                         style: StrokeStyle(lineWidth: 2, dash: [4, 4])
                     )
 
-                    // First link label
-                    Text(firstLinkLabel)
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(isWifiLaggy ? Theme.ColorToken.amber : Theme.ColorToken.muted)
-                        .position(x: (x1 + x2) / 2.0, y: lineY + 12)
+                    // First link label or inline Wi-Fi bottleneck pill
+                    if let pill = wifiLegPill {
+                        Text(pill.label)
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(pill.severity.tint)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(pill.severity.wash, in: Capsule())
+                            .overlay(Capsule().strokeBorder(pill.severity.borderTint, lineWidth: 1))
+                            .fixedSize()
+                            .position(x: (x1 + x2) / 2.0, y: lineY + 15)
+                    } else {
+                        Text(firstLinkLabel)
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(isWifiLaggy ? Theme.ColorToken.amber : Theme.ColorToken.muted)
+                            .position(x: (x1 + x2) / 2.0, y: lineY + 12)
+                    }
 
                     // Second link label
                     Text(secondLinkLabel)
                         .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(Theme.ColorToken.muted)
+                        .foregroundStyle(effectiveInternetSeverity == .critical ? Theme.ColorToken.red : Theme.ColorToken.muted)
                         .position(x: (x2 + x3) / 2.0, y: lineY + 12)
                 }
             }
@@ -1094,50 +1166,65 @@ struct ConnectionRouteView: View {
         .lineLimit(1)
     }
 
-    private func nodeIconTint(state: HopState, isWarning: Bool, statusGood: Bool) -> Color {
-        switch state {
-        case .unknown: return Theme.ColorToken.muted
-        case .down:    return .red
-        case .normal:  return isWarning ? Theme.ColorToken.amber : (statusGood ? Theme.ColorToken.green : Theme.ColorToken.muted)
+    @ViewBuilder
+    private func inspectableHopNode(
+        target: InspectedHop,
+        model: HopInspectorModel?,
+        icon: String,
+        severity: RouteWarningResolver.HopSeverity,
+        flag: String?
+    ) -> some View {
+        let node = hopNode(icon: icon, severity: severity, flag: flag)
+        if let model {
+            Button {
+                inspectedHop = (inspectedHop == target) ? nil : target
+            } label: {
+                node
+            }
+            .buttonStyle(.plain)
+            .help("Click to inspect \(model.title) details")
+            .accessibilityLabel("Inspect \(model.title)")
+            .popover(
+                isPresented: Binding(
+                    get: { inspectedHop == target },
+                    set: { if !$0 && inspectedHop == target { inspectedHop = nil } }
+                ),
+                arrowEdge: .bottom
+            ) {
+                HopInspectorPopover(model: model)
+            }
+        } else {
+            node
         }
     }
 
-    /// `.unknown` and `.down` exist for the no-link state; `.normal` is the
-    /// good/warning pair every other state has always used.
-    private enum HopState { case normal, unknown, down }
-
-    private func hopNode(icon: String, isWarning: Bool, statusGood: Bool, flag: String?,
-                         state: HopState = .normal) -> some View {
+    private func hopNode(icon: String, severity: RouteWarningResolver.HopSeverity, flag: String?) -> some View {
         ZStack {
             Circle()
-                .fill(state == .down ? Theme.ColorToken.redWash
-                      : state == .unknown ? Theme.ColorToken.nodeBackground
-                      : (isWarning ? Theme.ColorToken.amberWash : Theme.ColorToken.nodeBackground))
+                .fill(severity.wash)
                 .frame(width: 56, height: 56)
-                .shadow(color: Color.black.opacity(0.04), radius: 3, y: 1)
+                .shadow(color: Color.black.opacity(0.06), radius: 3, y: 1)
                 .overlay(
                     Circle()
-                        .strokeBorder(state == .down ? Theme.ColorToken.red.opacity(0.5)
-                                      : state == .unknown ? Theme.ColorToken.line
-                                      : (isWarning ? Color(red: 0xe9/255.0, green: 0xc4/255.0, blue: 0x86/255.0) : Theme.ColorToken.line), lineWidth: 1)
+                        .strokeBorder(severity.borderTint, lineWidth: severity == .critical ? 1.5 : 1)
                 )
 
             Image(systemName: icon)
                 .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(nodeIconTint(state: state, isWarning: isWarning, statusGood: statusGood))
+                .foregroundStyle(severity.tint)
 
             // Status badge bottom-right. An unknown hop has no badge at all:
-            // a green check says "verified fine" and an amber "!" says
+            // a green check says "verified fine" and an amber/red "!" says
             // "something is wrong here", and neither has been established.
-            if state != .unknown {
+            if severity != .unknown {
                 Circle()
-                    .fill(state == .down ? Color.red : (statusGood ? Theme.ColorToken.green : Theme.ColorToken.amber))
+                    .fill(severity.tint)
                     .frame(width: 17, height: 17)
                     .overlay(
-                        Circle().strokeBorder(Color.white, lineWidth: 2)
+                        Circle().strokeBorder(Theme.ColorToken.cardBackground, lineWidth: 2)
                     )
                     .overlay(
-                        Text(state == .down ? "✕" : (statusGood ? "✓" : "!"))
+                        Text(severity == .down ? "✕" : (severity == .healthy ? "✓" : "!"))
                             .font(.system(size: 10, weight: .black))
                             .foregroundStyle(.white)
                     )
@@ -1567,10 +1654,6 @@ struct MenuFooterView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
 
-                Text("v\(AppVersion.display)")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.ColorToken.muted.opacity(0.8))
-
                 Button("Quit", action: onQuit)
                     .buttonStyle(.plain)
                     .font(.system(size: 10))
@@ -1583,5 +1666,183 @@ struct MenuFooterView: View {
         .overlay(alignment: .top) {
             Divider().foregroundStyle(Theme.ColorToken.line)
         }
+    }
+}
+
+// MARK: - Guided Post-Action Recovery Banner
+
+struct RecoveryVerificationBanner: View {
+    let verification: RecoveryVerification
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+
+    private var tint: Color {
+        switch verification.phase {
+        case .probing:   return Theme.ColorToken.blue
+        case .recovered: return Theme.ColorToken.green
+        case .timedOut:  return Theme.ColorToken.amber
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            switch verification.phase {
+            case .probing:
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
+                    .frame(width: 16, height: 16)
+            case .recovered:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.green)
+            case .timedOut:
+                Image(systemName: "clock.badge.exclamationmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.amber)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verification.title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.ink)
+                if let detail = verification.detail {
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.ColorToken.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if case .timedOut = verification.phase {
+                Button(verification.kind == .captivePortal ? "Open Page" : "Retry", action: onRetry)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.muted)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(verification.isProbing ? "Stop checking" : "Dismiss")
+            .accessibilityLabel(verification.isProbing ? "Stop checking recovery" : "Dismiss recovery notice")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+    }
+}
+
+// MARK: - Click-to-Inspect Hop Popover (V1)
+
+struct HopInspectorModel: Equatable, Sendable {
+    struct Row: Equatable, Sendable, Identifiable {
+        let label: String
+        let value: String
+        var isWarning: Bool = false
+        var isCritical: Bool = false
+
+        var id: String { "\(label)-\(value)" }
+    }
+
+    let title: String
+    let subtitle: String?
+    let icon: String
+    let severity: RouteWarningResolver.HopSeverity
+    let rows: [Row]
+    var actionTitle: String? = nil
+    var actionURL: URL? = nil
+}
+
+struct HopInspectorPopover: View {
+    let model: HopInspectorModel
+
+    private var statusBadgeText: String {
+        switch model.severity {
+        case .healthy:  return "Healthy"
+        case .warning:  return "Degraded"
+        case .critical: return "Critical"
+        case .down:     return "Offline"
+        case .unknown:  return "Checking"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: model.icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(model.severity.tint)
+                    .frame(width: 24, height: 24)
+                    .background(model.severity.wash, in: RoundedRectangle(cornerRadius: 6))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.ColorToken.ink)
+                    if let subtitle = model.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                    }
+                }
+                Spacer(minLength: 8)
+                Text(statusBadgeText)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(model.severity.tint)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(model.severity.wash, in: Capsule())
+            }
+
+            Divider().foregroundStyle(Theme.ColorToken.line)
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(model.rows) { row in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(row.label)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.ColorToken.muted)
+                        Spacer(minLength: 8)
+                        Text(row.value)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(
+                                row.isCritical ? Theme.ColorToken.red
+                                    : (row.isWarning ? Theme.ColorToken.amber : Theme.ColorToken.ink)
+                            )
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+            }
+
+            if let actionTitle = model.actionTitle, let actionURL = model.actionURL {
+                Divider().foregroundStyle(Theme.ColorToken.line)
+                Button {
+                    NSWorkspace.shared.open(actionURL)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(actionTitle)
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.blue)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .frame(width: 248)
+        .background(Theme.ColorToken.cardBackground)
     }
 }

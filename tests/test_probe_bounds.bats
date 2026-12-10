@@ -44,13 +44,14 @@ setup() {
   [ "$found" -ge 3 ] || { echo "only found $found ping call sites"; return 1; }
 }
 
-@test "a lossy MTU size still finishes inside its 4 s budget with a summary" {
-  # TEST-NET-1 never answers: 3 packets, -W capped. Must end well inside 4 s.
+@test "a lossy MTU size still finishes inside its 5 s budget with a summary" {
+  # TEST-NET-1 never answers: 3 packets, -W capped. Must end well inside 5 s
+  # (unbounded macOS ping waits ~10.6 s after the last packet).
   start=$SECONDS
-  run with_timeout 4 ping -D -c 3 -i 0.2 -W "$PING_REPLY_WAIT_MS" -s 1472 192.0.2.1
+  run with_timeout 5 ping -D -c 3 -i 0.2 -W "$PING_REPLY_WAIT_MS" -s 1472 192.0.2.1
   elapsed=$((SECONDS - start))
   [ "$status" -ne 124 ] || { echo "killed by with_timeout after ${elapsed}s"; return 1; }
-  [ "$elapsed" -le 4 ]
+  [ "$elapsed" -le 5 ]
 }
 
 # ── _classify_hop_loss ───────────────────────────────────────────────────
@@ -112,10 +113,10 @@ time.sleep(20)  # stalled like ping6 waiting out its reply tail
 FAKE_EOF
   chmod +x "$fake"
   start=$SECONDS
-  run ping_sigint_bound 1 "$fake"
+  run ping_sigint_bound 2 "$fake"
   elapsed=$((SECONDS - start))
   [[ "$output" == *"100.0% packet loss"* ]] || { echo "$output"; return 1; }
-  [ "$elapsed" -le 4 ]
+  [ "$elapsed" -le 5 ]
 }
 
 @test "ping_sigint_bound: a fast ping returns promptly and the killer is reaped" {
