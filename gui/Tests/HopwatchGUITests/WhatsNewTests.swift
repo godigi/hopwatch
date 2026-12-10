@@ -147,6 +147,42 @@ struct WhatsNewTests {
         #expect(cleaned == "Router Discovery: Check arp -an and read docs")
     }
 
+    @Test("title cleaning strips trailing source file and symbol lists while keeping readable labels")
+    func titleCleaning() {
+        #expect(
+            WhatsNewContent.cleanTitle("1-Click Speed Testing (`MenuSpeedView`, `DropdownView`)")
+                == "1-Click Speed Testing"
+        )
+        #expect(
+            WhatsNewContent.cleanTitle("Parallel CLI Redaction (`lib/common.sh`)")
+                == "Parallel CLI Redaction"
+        )
+        #expect(
+            WhatsNewContent.cleanTitle("Persistent Network Notes (`Defaults`, `HistoryStore`, `NetworksView`)")
+                == "Persistent Network Notes"
+        )
+        #expect(
+            WhatsNewContent.cleanTitle("Modular Coordinator (`HopwatchCoordinator+*`, `Defaults`)")
+                == "Modular Coordinator"
+        )
+        #expect(
+            WhatsNewContent.cleanTitle("Global Shortcut (⌥⌘N)")
+                == "Global Shortcut (⌥⌘N)"
+        )
+        #expect(
+            WhatsNewContent.cleanTitle("Activity History Export (CSV & Markdown)")
+                == "Activity History Export (CSV & Markdown)"
+        )
+        #expect(
+            WhatsNewContent.cleanTitle("DNS Lookups (macOS)")
+                == "DNS Lookups (macOS)"
+        )
+        #expect(
+            WhatsNewContent.cleanTitle("Quick Toggle (Beta)")
+                == "Quick Toggle (Beta)"
+        )
+    }
+
     @Test("date formatting converts ISO date to friendly English date")
     func dateFormatting() {
         #expect(WhatsNewContent.formatReleaseDate("2026-11-07") == "November 7, 2026")

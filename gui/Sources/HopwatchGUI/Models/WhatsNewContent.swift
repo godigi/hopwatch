@@ -212,6 +212,72 @@ struct WhatsNewContent: Equatable, Sendable {
         return s
     }
 
+    /// Cleans a feature title for user-facing display, stripping trailing parenthetical
+    /// source-file or symbol lists (e.g. `(lib/dns.sh, SuitabilityEngine)`) while keeping
+    /// human-readable parentheticals like `(⌥⌘N)`, `(CSV & Markdown)`, or `(macOS)`.
+    static func cleanTitle(_ text: String) -> String {
+        let cleaned = cleanMarkdown(text)
+        guard cleaned.hasSuffix(")"),
+              let openIndex = cleaned.lastIndex(of: "("),
+              openIndex > cleaned.startIndex else {
+            return cleaned
+        }
+
+        let innerStart = cleaned.index(after: openIndex)
+        let innerEnd = cleaned.index(before: cleaned.endIndex)
+        let inner = String(cleaned[innerStart..<innerEnd]).trimmingCharacters(in: .whitespaces)
+        guard !inner.isEmpty else { return cleaned }
+
+        let tokens = inner
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return cleaned }
+
+        let preservedProductNames: Set<String> = [
+            "macos", "ios", "ipados", "watchos", "tvos",
+            "wifi", "github", "openvpn", "wireguard", "tailscale"
+        ]
+
+        func isStrongCodeToken(_ token: String) -> Bool {
+            guard token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                return false
+            }
+            if preservedProductNames.contains(token.lowercased()) {
+                return false
+            }
+            if token.contains("/") || token.contains("+") || token.contains("*") || token.contains("_") {
+                return true
+            }
+            if token.range(of: #"(?i)\.(sh|py|swift|rb|yml|yaml|json|md|bats|toml|plist|txt)$"#, options: .regularExpression) != nil {
+                return true
+            }
+            if token.range(of: #"[a-z][A-Z]"#, options: .regularExpression) != nil {
+                return true
+            }
+            return false
+        }
+
+        func isWeakCodeToken(_ token: String) -> Bool {
+            guard token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                return false
+            }
+            return token.range(of: #"^[A-Z][a-z]+$"#, options: .regularExpression) != nil
+        }
+
+        let hasStrongToken = tokens.contains(where: isStrongCodeToken)
+        let allLookLikeCode = tokens.allSatisfy { isStrongCodeToken($0) || isWeakCodeToken($0) }
+
+        if hasStrongToken && allLookLikeCode {
+            let stripped = String(cleaned[..<openIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !stripped.isEmpty {
+                return stripped
+            }
+        }
+
+        return cleaned
+    }
+
     /// Splits a description into a concise summary sentence and optional detailed context.
     static func splitSummaryAndDetails(_ text: String) -> (summary: String, details: String?) {
         let cleaned = cleanMarkdown(text)
@@ -302,7 +368,7 @@ struct WhatsNewContent: Equatable, Sendable {
 
         func flushCurrentItem() {
             guard let rawTitle = currentItemTitle else { return }
-            let title = cleanMarkdown(rawTitle)
+            let title = cleanTitle(rawTitle)
             guard !title.isEmpty else {
                 currentItemTitle = nil
                 currentItemCategory = nil
