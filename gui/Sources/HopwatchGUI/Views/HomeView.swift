@@ -104,6 +104,14 @@ struct HomeView: View {
                 // 2. Status Hero Banner
                 statusHeroSection
 
+                if let verification = coordinator.recoveryVerification {
+                    RecoveryVerificationBanner(
+                        verification: verification,
+                        onRetry: { coordinator.retryRecoveryVerification() },
+                        onDismiss: { coordinator.dismissRecoveryVerification() }
+                    )
+                }
+
                 // 3. Key Vitals Row (Speed & Connection Reliability)
                 keyVitalsSection
 

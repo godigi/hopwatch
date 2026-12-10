@@ -1588,3 +1588,78 @@ struct MenuFooterView: View {
         }
     }
 }
+
+// MARK: - Guided Post-Action Recovery Banner
+
+struct RecoveryVerificationBanner: View {
+    let verification: RecoveryVerification
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+
+    private var tint: Color {
+        switch verification.phase {
+        case .probing:   return Theme.ColorToken.blue
+        case .recovered: return Theme.ColorToken.green
+        case .timedOut:  return Theme.ColorToken.amber
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            switch verification.phase {
+            case .probing:
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
+                    .frame(width: 16, height: 16)
+            case .recovered:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.green)
+            case .timedOut:
+                Image(systemName: "clock.badge.exclamationmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.amber)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verification.title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.ink)
+                if let detail = verification.detail {
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.ColorToken.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if case .timedOut = verification.phase {
+                Button(verification.kind == .captivePortal ? "Open Page" : "Retry", action: onRetry)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.ColorToken.muted)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(verification.isProbing ? "Stop checking" : "Dismiss")
+            .accessibilityLabel(verification.isProbing ? "Stop checking recovery" : "Dismiss recovery notice")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+    }
+}

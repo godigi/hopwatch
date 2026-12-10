@@ -53,6 +53,14 @@ struct DropdownView: View {
 
                 statusHeroSection
 
+                if let verification = coordinator.recoveryVerification {
+                    RecoveryVerificationBanner(
+                        verification: verification,
+                        onRetry: { coordinator.retryRecoveryVerification() },
+                        onDismiss: { coordinator.dismissRecoveryVerification() }
+                    )
+                }
+
                 connectionRouteSection
 
                 heartbeatSection

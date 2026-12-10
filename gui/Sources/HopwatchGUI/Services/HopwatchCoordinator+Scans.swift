@@ -189,6 +189,7 @@ extension HopwatchCoordinator {
         heartbeat.reset()
         notifications.clearAnnouncedFaults()
         dismissActiveResolution()
+        dismissRecoveryVerification()
         if !isRepairing {
             repairOutcome = nil
         }

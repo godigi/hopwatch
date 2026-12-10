@@ -96,6 +96,9 @@ extension HopwatchCoordinator {
                 self.repairOutcome = RepairOutcome(ruleID: ruleID, label: "Reconnect Wi-Fi",
                                                    phase: result.ok ? .done : .failed,
                                                    detail: result.message)
+                if result.ok {
+                    self.beginRecoveryVerification(kind: .repair(label: "Reconnect Wi-Fi", ruleID: ruleID))
+                }
             } catch {
                 self.repairOutcome = RepairOutcome(ruleID: ruleID, label: "Reconnect Wi-Fi",
                                                    phase: .failed, detail: error.localizedDescription)
@@ -212,12 +215,8 @@ extension HopwatchCoordinator {
             NSWorkspace.shared.open(url)
             eventLog.record(kind: "repair", summary: "Opened captive portal sign-in page", ruleID: "CP-1",
                             network: monitor.latest?.network.id)
-            return
-        }
-
-        let cnaPath = "/System/Library/CoreServices/Captive Network Assistant.app"
-        if FileManager.default.fileExists(atPath: cnaPath) {
-            let cnaURL = URL(fileURLWithPath: cnaPath)
+        } else if FileManager.default.fileExists(atPath: "/System/Library/CoreServices/Captive Network Assistant.app") {
+            let cnaURL = URL(fileURLWithPath: "/System/Library/CoreServices/Captive Network Assistant.app")
             NSWorkspace.shared.openApplication(at: cnaURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                 if error != nil, let fallback = URL(string: "http://captive.apple.com/hotspot-detect.html") {
                     DispatchQueue.main.async {
@@ -227,23 +226,147 @@ extension HopwatchCoordinator {
             }
             eventLog.record(kind: "repair", summary: "Launched Captive Network Assistant", ruleID: "CP-1",
                             network: monitor.latest?.network.id)
-            return
-        }
-
-        if hasCustomDNS, let gw = liveSample?.link.gateway ?? monitor.latest?.link.gateway, !gw.isEmpty,
-           let gwURL = URL(string: "http://\(gw)") {
+        } else if hasCustomDNS, let gw = liveSample?.link.gateway ?? monitor.latest?.link.gateway, !gw.isEmpty,
+                  let gwURL = URL(string: "http://\(gw)") {
             NSWorkspace.shared.open(gwURL)
             eventLog.record(kind: "repair", summary: "Opened gateway HTTP sign-in page", ruleID: "CP-1",
                             network: monitor.latest?.network.id)
-            return
+        } else {
+            if let detectURL = URL(string: "http://captive.apple.com/hotspot-detect.html") {
+                NSWorkspace.shared.open(detectURL)
+            }
+            eventLog.record(kind: "repair", summary: "Opened captive portal sign-in page", ruleID: "CP-1",
+                            network: monitor.latest?.network.id)
         }
 
-        if let detectURL = URL(string: "http://captive.apple.com/hotspot-detect.html") {
-            NSWorkspace.shared.open(detectURL)
-        }
+        beginRecoveryVerification(kind: .captivePortal)
+    }
 
-        eventLog.record(kind: "repair", summary: "Opened captive portal sign-in page", ruleID: "CP-1",
-                        network: monitor.latest?.network.id)
+    // MARK: - Guided Post-Action Recovery Verification
+
+    func isRecoverySatisfied(for kind: RecoveryVerification.Kind, sample: MonitorSample? = nil) -> Bool {
+        guard let sample = sample ?? liveSample else { return false }
+        guard sample.link.up else { return false }
+        switch kind {
+        case .captivePortal:
+            if sample.publicInfo.captivePortal == true || sample.status.rules.contains("CP-1") {
+                return false
+            }
+            return sample.internet.rttAvgMs != nil
+                || sample.tcp.anyOk == true
+                || sample.publicInfo.ip != nil
+        case .repair(_, let ruleID):
+            return !sample.status.rules.contains(ruleID)
+                && sample.status.severity == "ok"
+        }
+    }
+
+    func beginRecoveryVerification(kind: RecoveryVerification.Kind) {
+        recoveryVerificationTask?.cancel()
+        let maxAttempts = max(1, recoveryMaxAttempts)
+        let generation = connectionGeneration
+        recoveryVerification = RecoveryVerification(
+            kind: kind,
+            phase: .probing(attempt: 1, maxAttempts: maxAttempts)
+        )
+        let interval = recoveryProbeInterval
+        recoveryVerificationTask = Task { [weak self] in
+            guard let self else { return }
+            for attempt in 1...maxAttempts {
+                guard !Task.isCancelled, self.connectionGeneration == generation else { return }
+                if attempt > 1 {
+                    self.recoveryVerification?.phase = .probing(attempt: attempt, maxAttempts: maxAttempts)
+                }
+                self.monitor.forceRefresh()
+                do {
+                    try await Task.sleep(for: interval)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, self.connectionGeneration == generation else { return }
+                if self.recoveryVerification?.isRecovered == true { return }
+                if self.isRecoverySatisfied(for: kind) {
+                    self.completeRecoveryVerification(for: kind, sample: self.liveSample)
+                    return
+                }
+            }
+            guard !Task.isCancelled,
+                  self.connectionGeneration == generation,
+                  self.recoveryVerification?.isProbing == true else { return }
+            let timeoutMessage: String
+            switch kind {
+            case .captivePortal:
+                timeoutMessage = "Finish signing in on the portal page, or try opening it again."
+            case .repair:
+                timeoutMessage = "The connection hasn't cleared yet. Try running a full check or retrying."
+            }
+            self.recoveryVerification?.phase = .timedOut(message: timeoutMessage)
+        }
+    }
+
+    func checkRecoveryVerificationOnSample(_ sample: MonitorSample) {
+        guard let current = recoveryVerification else { return }
+        switch current.phase {
+        case .probing, .timedOut:
+            if isRecoverySatisfied(for: current.kind, sample: sample) {
+                completeRecoveryVerification(for: current.kind, sample: sample)
+            }
+        case .recovered:
+            break
+        }
+    }
+
+    private func completeRecoveryVerification(for kind: RecoveryVerification.Kind, sample: MonitorSample?) {
+        recoveryVerificationTask?.cancel()
+        let generation = connectionGeneration
+        let pingSuffix = (sample?.internet.rttAvgMs ?? sample?.gateway.rttAvgMs)
+            .map { " (\(Int($0.rounded())) ms ping)" } ?? ""
+        let message: String
+        let ruleID: String?
+        switch kind {
+        case .captivePortal:
+            message = "Sign-in succeeded and internet access is active\(pingSuffix)."
+            ruleID = "CP-1"
+        case .repair(let label, let id):
+            message = "\(label) restored your connection\(pingSuffix)."
+            ruleID = id
+        }
+        recoveryVerification = RecoveryVerification(kind: kind, phase: .recovered(message: message))
+        recordResolution(title: "Back online", message: message, icon: "checkmark.circle.fill")
+        eventLog.record(kind: "recovery", summary: message, ruleID: ruleID,
+                        network: sample?.network.id ?? monitor.latest?.network.id)
+        let displayDuration = recoveryRecoveredDisplayDuration
+        recoveryVerificationTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: displayDuration)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.connectionGeneration == generation else { return }
+            if self.recoveryVerification?.isRecovered == true {
+                self.recoveryVerification = nil
+            }
+        }
+    }
+
+    func dismissRecoveryVerification() {
+        recoveryVerificationTask?.cancel()
+        recoveryVerificationTask = nil
+        recoveryVerification = nil
+    }
+
+    func retryRecoveryVerification() {
+        guard let current = recoveryVerification else { return }
+        switch current.kind {
+        case .captivePortal:
+            openPortalPage()
+        case .repair(let label, let ruleID):
+            beginRecoveryVerification(kind: .repair(label: label, ruleID: ruleID))
+        }
+    }
+
+    func awaitRecoveryVerificationForTesting() async {
+        await recoveryVerificationTask?.value
     }
 
     /// Only allows `http` or `https` URLs with a non-empty host for captive-portal
@@ -363,6 +486,7 @@ extension HopwatchCoordinator {
         }
         guard repair.recheck == "now" else {
             finish(.done, result.message)
+            beginRecoveryVerification(kind: .repair(label: repair.label, ruleID: ruleID))
             return
         }
 
@@ -382,6 +506,11 @@ extension HopwatchCoordinator {
             finish(.didntHelp, repair.ifUnfixed)
         } else {
             finish(.fixed)
+            recordResolution(
+                title: "Back online",
+                message: "\(repair.label) cleared the issue.",
+                icon: "checkmark.circle.fill"
+            )
         }
     }
 }
