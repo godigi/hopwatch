@@ -28,12 +28,22 @@ Every change that lands on `main` represents a released version that users can d
 - `main` is protected by a GitHub ruleset (`main: reviewed PRs only`) requiring pull requests and passing checks (`bats`, `shellcheck`, `gui`, `review`). Direct pushes to `main` are blocked.
 - When the user confirms shipping a batch of changes:
   1. Run local verification (`make ship-all` or `make lint && make test`, plus `make install-gui` to test the rebuilt app locally).
-  2. Open a pull request against `main` with clear `## [Unreleased]` notes in `CHANGELOG.md`.
-  3. Once the PR is reviewed and merged into `main`, `.github/workflows/auto-version.yml` automatically runs `python3 -I scripts/bump.py --ci` using `RELEASE_DEPLOY_KEY`:
-     - Inspects unreleased commits to determine the SemVer bump level (patch, minor, or major).
+  2. Open a pull request against `main` with clear `## [Unreleased]` notes in `CHANGELOG.md` — **do not enable `--auto` merge yet**.
+  3. Complete the **PR Review & CodeRabbit Triage Gate** (Section 3a below) before enabling auto-merge.
+  4. Once the PR is merged into `main`, `.github/workflows/auto-version.yml` automatically runs `python3 -I scripts/bump.py --ci` using `RELEASE_DEPLOY_KEY`:
+     - Inspects unreleased commits to determine the SemVer bump level (patch, minor, or major); skips cutting a release if all commits since the last tag are strictly internal (`chore:`, `docs:`, `ci:`, `test:`, `style:`, `build:`).
      - Updates version numbers in `bin/hopwatch`, `Casks/hopwatch.rb`, `CITATION.cff`, `gui/Sources/HopwatchGUI/VerifyMode.swift`, and `examples/sample-output.json`.
      - Rolls `CHANGELOG.md`'s `[Unreleased]` section into the new version header with today's date and links.
      - Pushes the `chore(release): bump version to X.Y.Z` commit and annotated git tag `vX.Y.Z`, then dispatches `.github/workflows/release.yml` to build, sign, notarize, checksum (`SHA256SUMS.txt`), and publish the GitHub Release.
+
+### 3a. PR Review & CodeRabbit Triage Gate (Required Before Merge)
+CodeRabbit runs automatically on every PR and posts findings as `COMMENTED` reviews (which do not block `--auto` merge on their own). Before merging or enabling `--auto` merge on any PR:
+1. **Wait for all checks & CodeRabbit to finish:** Check `gh pr view <N> --json statusCheckRollup` (or wait reactively with `gh event listen`) until `bats`, `shellcheck`, `gui`, and `CodeRabbit` all complete.
+2. **Fetch and read all inline review comments:** Run `gh api repos/godigi/hopwatch/pulls/<N>/comments --paginate` and inspect every finding.
+3. **Triage honestly:**
+   - **Fix immediately:** All **Major**, **Critical**, **Security**, crash/race, CI failure, and concrete functional-correctness findings, adding regression tests where appropriate.
+   - **Optionally skip (with a brief note to the user):** Purely subjective style nits or heavy-lift refactors outside the PR's scope.
+4. **Re-verify & push:** Run `make lint && make test-fast` (or `make test` for broad changes), push the follow-up commit to the PR branch, and **only then** enable `gh pr merge <N> --auto --merge --delete-branch`.
 
 ### 4. Local Hooks (Unprotected Forks Only)
 - `.githooks/pre-push` is kept as an opt-in local safeguard (`git config core.hooksPath .githooks` + `HOPWATCH_LOCAL_BUMP=1`) for unprotected forks/mirrors. On `godigi/hopwatch`, `auto-version.yml` owns version bumps upon PR merge.
