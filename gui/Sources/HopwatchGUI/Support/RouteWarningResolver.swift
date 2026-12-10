@@ -153,4 +153,148 @@ enum RouteWarningResolver {
             culpritHop: culpritHop
         )
     }
+
+    // MARK: - Unified 3-Tier Route Severity & Inline Leg Pill (V1)
+
+    /// Shared 3-tier health state for every hop and connector in both the Dropdown
+    /// and Dashboard route diagrams so critical outages render red consistently
+    /// with the Hero banner and Heartbeat strip.
+    enum HopSeverity: Equatable, Sendable {
+        case healthy
+        case warning
+        case critical
+        case unknown
+        case down
+
+        var isFault: Bool {
+            self == .warning || self == .critical || self == .down
+        }
+
+        var tint: Color {
+            switch self {
+            case .healthy:  return Theme.ColorToken.green
+            case .warning:  return Theme.ColorToken.amber
+            case .critical: return Theme.ColorToken.red
+            case .down:     return Theme.ColorToken.red
+            case .unknown:  return Theme.ColorToken.muted
+            }
+        }
+
+        var wash: Color {
+            switch self {
+            case .healthy, .unknown: return Theme.ColorToken.nodeBackground
+            case .warning:           return Theme.ColorToken.amberWash
+            case .critical, .down:   return Theme.ColorToken.redWash
+            }
+        }
+
+        var borderTint: Color {
+            switch self {
+            case .healthy, .unknown: return Theme.ColorToken.line
+            case .warning:           return Theme.ColorToken.amber.opacity(0.65)
+            case .critical, .down:   return Theme.ColorToken.red.opacity(0.70)
+            }
+        }
+    }
+
+    /// Compact pill badge shown inline on the `This Mac ↔ Router` leg when Wi-Fi
+    /// itself is the bottleneck (e.g. `"6 Mbps TX"` during W4 or `"Weak -84 dBm"`).
+    struct HopLegPill: Equatable, Sendable {
+        let label: String
+        let severity: HopSeverity
+    }
+
+    struct ThreeTierHealth: Equatable, Sendable {
+        let mac: HopSeverity
+        let router: HopSeverity
+        let internet: HopSeverity
+        let wifiLegPill: HopLegPill?
+    }
+
+    static func resolveThreeTierHealth(
+        route: Result,
+        linkDown: Bool,
+        macKnown: Bool,
+        routerMeasured: Bool,
+        internetMeasured: Bool,
+        isWiFi: Bool,
+        gwLoss: Double?,
+        inetLoss: Double?,
+        wifiTxRateMbps: Double?,
+        wifiRSSI: Int?,
+        isCriticalStage: Bool,
+        firedRules: Set<String>
+    ) -> ThreeTierHealth {
+        let thresholds = DiagnosticThresholds.shared
+        let critLoss = thresholds.lossCritPct
+        let txCollapse = Double(thresholds.wifiTxCollapseMbps)
+        let weakRssi = thresholds.wifiRssiWeakDbm
+
+        let mac: HopSeverity = {
+            if linkDown { return .down }
+            if !macKnown { return .unknown }
+            if !route.macStatusGood {
+                let criticalMac = isCriticalStage
+                    || (gwLoss ?? 0) >= critLoss
+                    || firedRules.contains("W4")
+                    || firedRules.contains("W5")
+                    || firedRules.contains("WJ-1")
+                return criticalMac ? .critical : .warning
+            }
+            return .healthy
+        }()
+
+        let router: HopSeverity = {
+            if linkDown { return .unknown }
+            if route.routerWarn {
+                let criticalRouter = (gwLoss ?? 0) >= critLoss
+                    || firedRules.contains("G2")
+                    || firedRules.contains("G1")
+                    || (isCriticalStage && route.culpritHop == "router")
+                return criticalRouter ? .critical : .warning
+            }
+            if !routerMeasured { return .unknown }
+            return .healthy
+        }()
+
+        let internet: HopSeverity = {
+            if linkDown { return .unknown }
+            if route.internetWarn {
+                let criticalInternet = (inetLoss ?? 0) >= critLoss
+                    || firedRules.contains("L1")
+                    || firedRules.contains("N1")
+                    || (isCriticalStage && route.culpritHop == "internet")
+                return criticalInternet ? .critical : .warning
+            }
+            if !internetMeasured { return .unknown }
+            return .healthy
+        }()
+
+        let wifiLegPill: HopLegPill? = {
+            guard !linkDown, isWiFi else { return nil }
+            let txCollapsed = firedRules.contains("W4")
+                || (wifiTxRateMbps.map { $0 > 0 && $0 <= min(txCollapse, 15.0) } ?? false)
+            if txCollapsed {
+                let label = wifiTxRateMbps.map { "\(Int($0.rounded())) Mbps TX" } ?? "Low TX"
+                let sev: HopSeverity = (isCriticalStage || (wifiTxRateMbps ?? txCollapse) <= 10.0) ? .critical : .warning
+                return HopLegPill(label: label, severity: sev)
+            }
+            if let rssi = wifiRSSI, rssi <= weakRssi,
+               (!route.macStatusGood || route.isWifiLaggy || firedRules.contains("W1")) {
+                let sev: HopSeverity = (rssi <= -82 || isCriticalStage) ? .critical : .warning
+                return HopLegPill(label: "Weak \(rssi) dBm", severity: sev)
+            }
+            if route.isWifiLaggy {
+                return HopLegPill(label: "Wi-Fi lag", severity: isCriticalStage ? .critical : .warning)
+            }
+            return nil
+        }()
+
+        return ThreeTierHealth(
+            mac: mac,
+            router: router,
+            internet: internet,
+            wifiLegPill: wifiLegPill
+        )
+    }
 }

@@ -319,4 +319,116 @@ import Testing
         #expect(!result.routerWarn)
         #expect(result.culpritHop == nil)
     }
+
+    // MARK: - Unified 3-Tier Route Severity & Inline Wi-Fi Bottleneck Pill (V1)
+
+    @Test func severeLossElevatesRouterAndInternetToCritical() {
+        let route = RouteWarningResolver.Result(
+            isWifiLaggy: true,
+            macStatusGood: true,
+            routerWarn: true,
+            internetWarn: true,
+            culpritHop: "router"
+        )
+        let health = RouteWarningResolver.resolveThreeTierHealth(
+            route: route,
+            linkDown: false,
+            macKnown: true,
+            routerMeasured: true,
+            internetMeasured: true,
+            isWiFi: true,
+            gwLoss: 28.0,
+            inetLoss: 30.0,
+            wifiTxRateMbps: 433.0,
+            wifiRSSI: -54,
+            isCriticalStage: true,
+            firedRules: ["L1", "G2"]
+        )
+        #expect(health.mac == .healthy)
+        #expect(health.router == .critical)
+        #expect(health.internet == .critical)
+        #expect(health.wifiLegPill?.label == "Wi-Fi lag")
+        #expect(health.wifiLegPill?.severity == .critical)
+    }
+
+    @Test func wifiTxCollapseSurfacesInlineLegPill() {
+        let route = RouteWarningResolver.Result(
+            isWifiLaggy: false,
+            macStatusGood: true,
+            routerWarn: false,
+            internetWarn: false,
+            culpritHop: nil
+        )
+        let health = RouteWarningResolver.resolveThreeTierHealth(
+            route: route,
+            linkDown: false,
+            macKnown: true,
+            routerMeasured: true,
+            internetMeasured: true,
+            isWiFi: true,
+            gwLoss: 0.0,
+            inetLoss: 0.0,
+            wifiTxRateMbps: 6.0,
+            wifiRSSI: -72,
+            isCriticalStage: false,
+            firedRules: ["W4"]
+        )
+        #expect(health.wifiLegPill?.label == "6 Mbps TX")
+        #expect(health.wifiLegPill?.severity == .critical)
+    }
+
+    @Test func weakWifiSignalSurfacesInlineWeakSignalPill() {
+        let route = RouteWarningResolver.Result(
+            isWifiLaggy: true,
+            macStatusGood: false,
+            routerWarn: false,
+            internetWarn: false,
+            culpritHop: "wifi"
+        )
+        let health = RouteWarningResolver.resolveThreeTierHealth(
+            route: route,
+            linkDown: false,
+            macKnown: true,
+            routerMeasured: true,
+            internetMeasured: true,
+            isWiFi: true,
+            gwLoss: 2.0,
+            inetLoss: 2.0,
+            wifiTxRateMbps: 72.0,
+            wifiRSSI: -84,
+            isCriticalStage: false,
+            firedRules: ["W1"]
+        )
+        #expect(health.mac == .warning)
+        #expect(health.wifiLegPill?.label == "Weak -84 dBm")
+        #expect(health.wifiLegPill?.severity == .critical)
+    }
+
+    @Test func linkDownMarksMacDownAndRemoteHopsUnknownWithNoPill() {
+        let route = RouteWarningResolver.Result(
+            isWifiLaggy: false,
+            macStatusGood: false,
+            routerWarn: false,
+            internetWarn: false,
+            culpritHop: nil
+        )
+        let health = RouteWarningResolver.resolveThreeTierHealth(
+            route: route,
+            linkDown: true,
+            macKnown: true,
+            routerMeasured: false,
+            internetMeasured: false,
+            isWiFi: true,
+            gwLoss: nil,
+            inetLoss: nil,
+            wifiTxRateMbps: nil,
+            wifiRSSI: nil,
+            isCriticalStage: true,
+            firedRules: []
+        )
+        #expect(health.mac == .down)
+        #expect(health.router == .unknown)
+        #expect(health.internet == .unknown)
+        #expect(health.wifiLegPill == nil)
+    }
 }

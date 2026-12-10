@@ -435,8 +435,61 @@ struct DashboardRouteView: View {
     var linkDown: Bool = false
     var cadenceText: String = "Live readings · loss over the last 60 seconds"
 
+    // Unified 3-tier hop severities, inline Wi-Fi bottleneck pill, and click-to-inspect models (V1)
+    var macSeverity: RouteWarningResolver.HopSeverity? = nil
+    var routerSeverity: RouteWarningResolver.HopSeverity? = nil
+    var internetSeverity: RouteWarningResolver.HopSeverity? = nil
+    var wifiLegPill: RouteWarningResolver.HopLegPill? = nil
+    var macInspector: HopInspectorModel? = nil
+    var routerInspector: HopInspectorModel? = nil
+    var internetInspector: HopInspectorModel? = nil
+
+    private enum InspectedHop: Equatable { case mac, router, internet }
+    @State private var inspectedHop: InspectedHop? = nil
     @State private var copiedPublicIP = false
     @State private var isHoveringPublicIP = false
+
+    private var effectiveMacSeverity: RouteWarningResolver.HopSeverity {
+        if let macSeverity { return macSeverity }
+        if linkDown { return .down }
+        let isMacCulprit = (culpritHop == "wifi" || culpritHop == "mac") && !macStatusGood
+        if !macStatusGood && !isMacCulprit { return .unknown }
+        return macStatusGood ? .healthy : (isCritical ? .critical : .warning)
+    }
+
+    private var effectiveRouterSeverity: RouteWarningResolver.HopSeverity {
+        if let routerSeverity { return routerSeverity }
+        if linkDown || ((routerPingText == "—" || routerPingText == "no reply") && !routerWarn) { return .unknown }
+        return routerWarn ? (isCritical ? .critical : .warning) : .healthy
+    }
+
+    private var effectiveInternetSeverity: RouteWarningResolver.HopSeverity {
+        if let internetSeverity { return internetSeverity }
+        if linkDown || ((internetPingText == "—" || internetPingText == "no reply") && !internetWarn) { return .unknown }
+        return internetWarn ? (isCritical ? .critical : .warning) : .healthy
+    }
+
+    private var firstConnectorColor: Color {
+        if linkDown || routerPingText == "—" { return Theme.ColorToken.line }
+        if effectiveMacSeverity == .critical || effectiveRouterSeverity == .critical || wifiLegPill?.severity == .critical {
+            return Theme.ColorToken.red.opacity(0.75)
+        }
+        if effectiveMacSeverity == .warning || effectiveRouterSeverity == .warning || isWifiLaggy || wifiLegPill != nil {
+            return Theme.ColorToken.amber.opacity(0.7)
+        }
+        return Theme.ColorToken.green.opacity(0.6)
+    }
+
+    private var secondConnectorColor: Color {
+        if linkDown || internetPingText == "—" { return Theme.ColorToken.line }
+        if effectiveInternetSeverity == .critical {
+            return Theme.ColorToken.red.opacity(0.75)
+        }
+        if effectiveInternetSeverity == .warning || internetWarn {
+            return Theme.ColorToken.amber.opacity(0.7)
+        }
+        return Theme.ColorToken.green.opacity(0.6)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -470,7 +523,7 @@ struct DashboardRouteView: View {
                         path.addLine(to: CGPoint(x: x2 - 28, y: lineY))
                     }
                     .stroke(style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .foregroundStyle(linkDown || routerPingText == "—" ? Theme.ColorToken.line : ((routerWarn || isWifiLaggy) ? Theme.ColorToken.amber.opacity(0.6) : Theme.ColorToken.green.opacity(0.6)))
+                    .foregroundStyle(firstConnectorColor)
 
                     // Dashed line hop2 -> hop3
                     Path { path in
@@ -478,18 +531,30 @@ struct DashboardRouteView: View {
                         path.addLine(to: CGPoint(x: x3 - 28, y: lineY))
                     }
                     .stroke(style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .foregroundStyle(linkDown || internetPingText == "—" ? Theme.ColorToken.line : (internetWarn ? Theme.ColorToken.amber.opacity(0.6) : Theme.ColorToken.green.opacity(0.6)))
+                    .foregroundStyle(secondConnectorColor)
 
-                    // Intermediate labels
-                    let firstLink = linkDown ? NoLinkCopy.nodeDetail : (isWiFi ? (isWifiLaggy ? "Wi-Fi (laggy) · local connection" : "Wi-Fi · local connection") : "Wired · local connection")
-                    Text(firstLink)
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(isWifiLaggy ? Theme.ColorToken.amber : Theme.ColorToken.muted)
-                        .position(x: (x1 + x2) / 2.0, y: lineY + 14)
+                    // Intermediate labels / inline Wi-Fi bottleneck pill
+                    if let pill = wifiLegPill {
+                        Text(pill.label)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(pill.severity.tint)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(pill.severity.wash, in: Capsule())
+                            .overlay(Capsule().strokeBorder(pill.severity.borderTint, lineWidth: 1))
+                            .fixedSize()
+                            .position(x: (x1 + x2) / 2.0, y: lineY + 16)
+                    } else {
+                        let firstLink = linkDown ? NoLinkCopy.nodeDetail : (isWiFi ? (isWifiLaggy ? "Wi-Fi (laggy) · local connection" : "Wi-Fi · local connection") : "Wired · local connection")
+                        Text(firstLink)
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(isWifiLaggy ? Theme.ColorToken.amber : Theme.ColorToken.muted)
+                            .position(x: (x1 + x2) / 2.0, y: lineY + 14)
+                    }
 
                     Text(linkDown ? "" : "Broadband · internet connection")
                         .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(Theme.ColorToken.muted)
+                        .foregroundStyle(effectiveInternetSeverity == .critical ? Theme.ColorToken.red : Theme.ColorToken.muted)
                         .position(x: (x2 + x3) / 2.0, y: lineY + 14)
                 }
 
@@ -514,13 +579,13 @@ struct DashboardRouteView: View {
                         .frame(height: 54)
 
                         let isMacCulprit = (culpritHop == "wifi" || culpritHop == "mac") && !macStatusGood
-                        hopNode(
+                        inspectableHopNode(
+                            target: .mac,
+                            model: macInspector,
                             icon: (isWiFi || linkDown) ? "laptopcomputer" : "cable.connector",
-                            isWarning: !macStatusGood,
+                            severity: effectiveMacSeverity,
                             flag: nil,
-                            isCulprit: isMacCulprit && !linkDown,
-                            isCritical: isCritical,
-                            state: linkDown ? .down : (!macStatusGood && !isMacCulprit ? .unknown : .normal)
+                            isCulprit: isMacCulprit && !linkDown
                         )
 
                         Text("This Mac")
@@ -561,9 +626,14 @@ struct DashboardRouteView: View {
                         }
                         .frame(height: 54)
 
-                        hopNode(icon: "network", isWarning: routerWarn && !linkDown, flag: nil,
-                                isCulprit: culpritHop == "router" && !linkDown, isCritical: isCritical,
-                                state: linkDown || ((routerPingText == "—" || routerPingText == "no reply") && !routerWarn) ? .unknown : .normal)
+                        inspectableHopNode(
+                            target: .router,
+                            model: routerInspector,
+                            icon: "network",
+                            severity: effectiveRouterSeverity,
+                            flag: nil,
+                            isCulprit: culpritHop == "router" && !linkDown
+                        )
 
                         Text("Router")
                             .font(.system(size: 12, weight: .semibold))
@@ -633,10 +703,15 @@ struct DashboardRouteView: View {
                         }
                         .frame(height: 54)
 
-                        let isUnknown = linkDown || ((internetPingText == "—" || internetPingText == "no reply") && !internetWarn)
-                        hopNode(icon: "globe", isWarning: internetWarn && !linkDown, flag: isUnknown ? nil : countryFlag,
-                                isCulprit: culpritHop == "internet" && !linkDown, isCritical: isCritical,
-                                state: isUnknown ? .unknown : .normal)
+                        let isUnknown = effectiveInternetSeverity == .unknown
+                        inspectableHopNode(
+                            target: .internet,
+                            model: internetInspector,
+                            icon: "globe",
+                            severity: effectiveInternetSeverity,
+                            flag: isUnknown ? nil : countryFlag,
+                            isCulprit: culpritHop == "internet" && !linkDown
+                        )
 
                         Text("Internet")
                             .font(.system(size: 12, weight: .semibold))
@@ -717,7 +792,7 @@ struct DashboardRouteView: View {
                         .foregroundStyle(Theme.ColorToken.muted)
                     Text(routerLossText)
                         .fontWeight(.semibold)
-                        .foregroundStyle(isNeutralLossText(routerLossText) ? Theme.ColorToken.ink : Theme.ColorToken.amber)
+                        .foregroundStyle(isNeutralLossText(routerLossText) ? Theme.ColorToken.ink : (effectiveRouterSeverity == .critical ? Theme.ColorToken.red : Theme.ColorToken.amber))
                     Text("· Jitter")
                         .foregroundStyle(Theme.ColorToken.muted)
                     Text(routerJitterText)
@@ -739,7 +814,7 @@ struct DashboardRouteView: View {
                         .foregroundStyle(Theme.ColorToken.muted)
                     Text(internetLossText)
                         .fontWeight(.semibold)
-                        .foregroundStyle(isNeutralLossText(internetLossText) ? Theme.ColorToken.ink : Theme.ColorToken.amber)
+                        .foregroundStyle(isNeutralLossText(internetLossText) ? Theme.ColorToken.ink : (effectiveInternetSeverity == .critical ? Theme.ColorToken.red : Theme.ColorToken.amber))
                     Text("· Jitter")
                         .foregroundStyle(Theme.ColorToken.muted)
                     Text(internetJitterText)
@@ -836,46 +911,70 @@ struct DashboardRouteView: View {
         )
     }
 
-    /// `.unknown` and `.down` exist for the no-link state only.
-    private enum HopState { case normal, unknown, down }
-
     private func isNeutralLossText(_ text: String) -> Bool {
         text == "0%" || text == "Not measured" || text == "—" || text == "roamed"
     }
 
-    private func hopNode(icon: String, isWarning: Bool, flag: String?, isCulprit: Bool, isCritical: Bool = false,
-                         state: HopState = .normal) -> some View {
-        let culpritTint = isCritical ? Theme.ColorToken.red : Theme.ColorToken.amber
-        let culpritWash = isCritical ? Theme.ColorToken.redWash : Theme.ColorToken.amberWash
+    @ViewBuilder
+    private func inspectableHopNode(
+        target: InspectedHop,
+        model: HopInspectorModel?,
+        icon: String,
+        severity: RouteWarningResolver.HopSeverity,
+        flag: String?,
+        isCulprit: Bool
+    ) -> some View {
+        let node = hopNode(icon: icon, severity: severity, flag: flag, isCulprit: isCulprit)
+        if let model {
+            Button {
+                inspectedHop = (inspectedHop == target) ? nil : target
+            } label: {
+                node
+            }
+            .buttonStyle(.plain)
+            .help("Click to inspect \(model.title) details")
+            .accessibilityLabel("Inspect \(model.title)")
+            .popover(
+                isPresented: Binding(
+                    get: { inspectedHop == target },
+                    set: { if !$0 && inspectedHop == target { inspectedHop = nil } }
+                ),
+                arrowEdge: .bottom
+            ) {
+                HopInspectorPopover(model: model)
+            }
+        } else {
+            node
+        }
+    }
+
+    private func hopNode(icon: String, severity: RouteWarningResolver.HopSeverity, flag: String?, isCulprit: Bool) -> some View {
+        let activeTint = severity.tint
+        let activeWash = severity.wash
+        let borderWidth: CGFloat = ((isCulprit || severity == .critical) && severity != .unknown) ? 2 : 1
 
         return ZStack {
             Circle()
-                .fill(state == .down ? Theme.ColorToken.redWash
-                      : state == .unknown ? Theme.ColorToken.nodeBackground
-                      : (isCulprit ? culpritWash : (isWarning ? Theme.ColorToken.amberWash : Theme.ColorToken.nodeBackground)))
+                .fill(activeWash)
                 .frame(width: 44, height: 44)
                 .overlay(
                     Circle()
-                        .strokeBorder(state == .down ? Theme.ColorToken.red.opacity(0.6)
-                                      : state == .unknown ? Theme.ColorToken.line
-                                      : (isCulprit ? culpritTint : (isWarning ? Theme.ColorToken.amber.opacity(0.6) : Theme.ColorToken.line)), lineWidth: (isCulprit && state != .unknown) ? 2 : 1)
+                        .strokeBorder(isCulprit && severity != .unknown ? activeTint : severity.borderTint, lineWidth: borderWidth)
                 )
-                .shadow(color: (isCulprit && state != .unknown) ? culpritTint.opacity(0.15) : Color.black.opacity(0.04), radius: (isCulprit && state != .unknown) ? 5 : 3, y: 1)
+                .shadow(color: (isCulprit && severity != .unknown) ? activeTint.opacity(0.18) : Color.black.opacity(0.06), radius: (isCulprit && severity != .unknown) ? 5 : 3, y: 1)
 
             Image(systemName: icon)
                 .font(.system(size: 20))
-                .foregroundStyle(state == .unknown ? Theme.ColorToken.muted
-                                 : state == .down ? Theme.ColorToken.red
-                                 : (isCulprit ? culpritTint : (isWarning ? Theme.ColorToken.amber : Theme.ColorToken.green)))
+                .foregroundStyle(activeTint)
 
             // Status Check or Warning Badge. None for a hop that has not
             // been reached: a check says "verified", a "!" says "faulty".
-            if state != .unknown {
+            if severity != .unknown {
                 Circle()
-                    .fill(state == .down ? Theme.ColorToken.red : (isCulprit ? culpritTint : (isWarning ? Theme.ColorToken.amber : Theme.ColorToken.green)))
+                    .fill(activeTint)
                     .frame(width: 15, height: 15)
                     .overlay(
-                        Image(systemName: state == .down ? "xmark" : ((isWarning || isCulprit) ? "exclamationmark" : "checkmark"))
+                        Image(systemName: severity == .down ? "xmark" : ((severity.isFault || isCulprit) ? "exclamationmark" : "checkmark"))
                             .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(.white)
                     )
@@ -897,7 +996,7 @@ struct DashboardRouteView: View {
             }
 
             // Optional Culprit Banner (above flag badge so it never overlaps)
-            if isCulprit {
+            if isCulprit && severity != .unknown {
                 let hasFlag = (flag?.isEmpty == false)
                 Text("Issue source")
                     .font(.system(size: 8, weight: .bold))
@@ -905,7 +1004,7 @@ struct DashboardRouteView: View {
                     .fixedSize()
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
-                    .background(culpritTint)
+                    .background(activeTint)
                     .clipShape(Capsule())
                     .offset(y: hasFlag ? -31 : -26)
             }

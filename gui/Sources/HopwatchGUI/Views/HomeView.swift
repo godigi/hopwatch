@@ -119,6 +119,8 @@ struct HomeView: View {
                 suitabilityStripSection
 
                 // 5. Connection Path Panel
+                let threeTierHealth = threeTierRouteHealth
+                let hopInspectors = buildHopInspectors(health: threeTierHealth)
                 DashboardRouteView(
                     wifiSignalText: wifiSignalText,
                     wifiSignalDetail: wifiSignalDetail,
@@ -160,7 +162,14 @@ struct HomeView: View {
                     macStatusGood: routeWarning.macStatusGood,
                     isWifiLaggy: routeWarning.isWifiLaggy,
                     linkDown: linkDown,
-                    cadenceText: routeCadenceText
+                    cadenceText: routeCadenceText,
+                    macSeverity: threeTierHealth.mac,
+                    routerSeverity: threeTierHealth.router,
+                    internetSeverity: threeTierHealth.internet,
+                    wifiLegPill: threeTierHealth.wifiLegPill,
+                    macInspector: hopInspectors.mac,
+                    routerInspector: hopInspectors.router,
+                    internetInspector: hopInspectors.internet
                 )
 
                 // 6. Main 2-Column Dashboard Grid (Ping Chart, Findings & Recent Activity vs Graded Check Details)
@@ -1407,6 +1416,95 @@ struct HomeView: View {
 
     private var routerWarn: Bool {
         routeWarningResult.routerWarn
+    }
+
+    private var threeTierRouteHealth: RouteWarningResolver.ThreeTierHealth {
+        let sample = coordinator.liveSample
+        let freshSnap = coordinator.freshNetworkRunSnapshot
+        let txRate: Double? = sample?.wifi?.txRate.map(Double.init) ?? freshSnap?.wifi?.txRate.flatMap(Double.init)
+        return RouteWarningResolver.resolveThreeTierHealth(
+            route: routeWarningResult,
+            linkDown: linkDown,
+            macKnown: (sample != nil || freshSnap != nil) && !coordinator.latestSampleIsStale,
+            routerMeasured: routerPingText != "—" && routerPingText != "no reply",
+            internetMeasured: internetPingText != "—" && internetPingText != "no reply",
+            isWiFi: isConnectedToWiFi,
+            gwLoss: sample?.gateway.lossPct ?? freshSnap?.gateway.lossPct,
+            inetLoss: sample?.internet.lossPct ?? freshSnap?.internetLatency.lossPct,
+            wifiTxRateMbps: txRate,
+            wifiRSSI: resolvedRSSI,
+            isCriticalStage: isStageCritical,
+            firedRules: firedRules
+        )
+    }
+
+    private func buildHopInspectors(health: RouteWarningResolver.ThreeTierHealth) -> (mac: HopInspectorModel, router: HopInspectorModel, internet: HopInspectorModel) {
+        let sample = coordinator.liveSample
+        let freshSnap = coordinator.freshNetworkRunSnapshot
+        let isWiFi = isConnectedToWiFi
+
+        var macRows: [HopInspectorModel.Row] = [
+            .init(label: "Interface", value: interfaceDetailText),
+            .init(label: "Local IP", value: macIPString),
+        ]
+        if isWiFi {
+            if let rssi = resolvedRSSI {
+                macRows.append(.init(label: "Signal", value: "\(rssi) dBm", isWarning: rssi <= DiagnosticThresholds.shared.wifiRssiWeakDbm, isCritical: rssi <= -82))
+            }
+            if let snr = sample?.wifi?.snr ?? freshSnap?.wifi?.snr {
+                macRows.append(.init(label: "SNR", value: "\(snr) dB", isWarning: snr < DiagnosticThresholds.shared.snrLowDb))
+            }
+            if let tx = sample?.wifi?.txRate.map(Double.init) ?? freshSnap?.wifi?.txRate.flatMap(Double.init), tx > 0 {
+                macRows.append(.init(label: "TX rate", value: "\(Int(tx.rounded())) Mbps", isWarning: tx <= Double(DiagnosticThresholds.shared.wifiTxCollapseMbps), isCritical: tx <= 10))
+            }
+            macRows.append(.init(label: "Band", value: bandChannelText))
+        }
+        let macModel = HopInspectorModel(
+            title: "This Mac",
+            subtitle: currentNetworkName,
+            icon: isWiFi ? "laptopcomputer" : "cable.connector",
+            severity: health.mac,
+            rows: macRows
+        )
+
+        let routerRows: [HopInspectorModel.Row] = [
+            .init(label: "Gateway IP", value: routerGatewayIP ?? "—"),
+            .init(label: "Ping", value: routerPingText == "—" || routerPingText == "no reply" ? routerPingText : "\(routerPingText) ms", isWarning: health.router == .warning, isCritical: health.router == .critical),
+            .init(label: "Packet loss", value: routerLossText, isWarning: health.router == .warning, isCritical: health.router == .critical),
+            .init(label: "Jitter", value: routerJitterText),
+        ]
+        let routerModel = HopInspectorModel(
+            title: "Router",
+            subtitle: "Local network gateway",
+            icon: "network",
+            severity: health.router,
+            rows: routerRows,
+            actionTitle: (!linkDown && coordinator.routerAdminAvailable && routerAdminURL != nil) ? "Open router admin" : nil,
+            actionURL: (!linkDown && coordinator.routerAdminAvailable) ? routerAdminURL : nil
+        )
+
+        var inetRows: [HopInspectorModel.Row] = [
+            .init(label: "Ping", value: (internetPingText == "—" || internetPingText == "no reply" || internetPingText == "TCP ok") ? internetPingText : "\(internetPingText) ms", isWarning: health.internet == .warning, isCritical: health.internet == .critical),
+            .init(label: "Packet loss", value: internetLossText, isWarning: health.internet == .warning, isCritical: health.internet == .critical),
+            .init(label: "Jitter", value: internetJitterText),
+        ]
+        if let dnsMs = sample?.dns.elapsedMs {
+            inetRows.append(.init(label: "DNS lookup", value: "\(Int(dnsMs.rounded())) ms"))
+        }
+        if let ip = publicIPString, !ip.isEmpty, !linkDown {
+            inetRows.append(.init(label: "Public IP", value: ip))
+        }
+        if !ispNameText.isEmpty, ispNameText != "—", !linkDown {
+            inetRows.append(.init(label: "ISP", value: ispNameText))
+        }
+        let inetModel = HopInspectorModel(
+            title: "Internet",
+            subtitle: countryNameString ?? "Upstream broadband",
+            icon: "globe",
+            severity: health.internet,
+            rows: inetRows
+        )
+        return (macModel, routerModel, inetModel)
     }
 
     /// Which ping legs the live sample says are unmeasurable (TCP-1 gateway,
