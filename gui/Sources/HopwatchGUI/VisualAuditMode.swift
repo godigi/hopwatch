@@ -537,11 +537,15 @@ enum VisualAuditMode {
         capture(id: "01-healthy", title: "Healthy baseline + Dashboard tabs (Light & Dark + Full Overview)", alsoDark: true, alsoHome: true, alsoFullHome: true, alsoDarkDashboard: true, extraTabs: [.trends, .networks, .settings]) {
             let s = coordinator.currentStage(monitoringEnabled: true)
             let p = StageResolver.statusPill(for: s)
+            let contrastChecks = Theme.Contrast.auditTokenContrast()
+            let contrastFailures = contrastChecks.filter { !$0.passed }
             return [
                 ("stage is healthy", s == .healthy),
                 ("pill is Watching (green)", p.text == "Watching" && p.tone == .green),
                 ("health is .healthy", coordinator.currentHealth == .healthy),
                 ("no degraded experience", coordinator.currentDegradedExperience == nil),
+                ("dark mode 3-tier elevation hierarchy is distinct", Theme.Contrast.darkElevationHierarchyIsDistinct()),
+                ("all light & dark WCAG AA color token pairs pass (>= 4.5:1)", contrastFailures.isEmpty),
             ]
         }
 
@@ -1253,7 +1257,7 @@ enum VisualAuditMode {
             defer: false
         )
         window.isOpaque = true
-        window.backgroundColor = isDark ? NSColor(calibratedWhite: 0.11, alpha: 1.0) : .white
+        window.backgroundColor = isDark ? Theme.ColorToken.detailBackgroundNS : .white
         window.appearance = targetAppearance
         hosting.appearance = window.appearance
         hosting.frame = NSRect(origin: .zero, size: size)
