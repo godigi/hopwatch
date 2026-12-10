@@ -8,6 +8,15 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
 
 ## [Unreleased]
 
+## [1.26.1] - 2026-12-10
+
+### Changes
+
+- Merge pull request #27 from godigi/chore/pr-review-triage-gate
+- chore(ci,docs): refine CodeRabbit check verification and Bash 5 test guidance
+- chore(ci,docs): address CodeRabbit review on PR triage gate and .coderabbit.yaml
+- chore(ci,docs): add PR CodeRabbit triage gate to AGENTS.md and repo .coderabbit.yaml
+
 ## [1.26.0] - 2026-12-10
 
 ### Added
@@ -523,8 +532,9 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
      history lives in docs/CHANGELOG-archive.md, which tests/test_changelog.bats
      does not read. -->
 
-[Unreleased]: https://github.com/godigi/hopwatch/compare/v1.26.0...HEAD
-[1.26.0]: https://github.com/godigi/hopwatch/releases/tag/v1.26.0
+[Unreleased]: https://github.com/godigi/hopwatch/compare/v1.26.1...HEAD
+[1.26.1]: https://github.com/godigi/hopwatch/releases/tag/v1.26.1
+[1.26.0]: https://github.com/godigi/hopwatch/commit/e4b88d625ad7a505727f2728e92d6fb6199d8fdd
 [1.25.0]: https://github.com/godigi/hopwatch/commit/da30a8c5da3773e81969dacb1cc413e195ddc3d5
 [1.24.2]: https://github.com/godigi/hopwatch/commit/a94ac6d9fb4daf70b70332383ccf1bcb5136ed61
 [1.24.1]: https://github.com/godigi/hopwatch/commit/90c585258020c9109c4d4159311a5cbe501ad329
