@@ -101,4 +101,69 @@ import Testing
             ).path == overrideDir.path
         )
     }
+
+    @Test func diagnosticThresholdsSyncFromCapabilitiesAndMatchBundledCLI() throws {
+        defer { DiagnosticThresholds.shared.reset() }
+
+        let customJSON = """
+        {
+          "schema": 1,
+          "version": "1.25.0",
+          "features": ["capabilities", "monitor"],
+          "thresholds": {
+            "loss_warn_pct": 12.0,
+            "loss_crit_pct": 25.0,
+            "jitter_warn_ms": 40.0,
+            "mtu_standard": 1380,
+            "snr_low_db": 18,
+            "wifi_rssi_weak_dbm": -78,
+            "wifi_tx_collapse_mbps": 48,
+            "bufferbloat_b_ms": 35,
+            "bufferbloat_c_ms": 75
+          }
+        }
+        """.data(using: .utf8)!
+
+        let caps = try JSONDecoder().decode(CLICapabilities.self, from: customJSON)
+        DiagnosticThresholds.shared.apply(caps.thresholds)
+
+        #expect(SuitabilityEngine.Cutoff.lossWarnPct == 12.0)
+        #expect(SuitabilityEngine.Cutoff.lossCritPct == 25.0)
+        #expect(SuitabilityEngine.Cutoff.jitterWarnMs == 40.0)
+        #expect(SuitabilityEngine.Cutoff.mtuStandard == 1380)
+        #expect(SuitabilityEngine.Cutoff.snrLowDb == 18)
+        #expect(HopAttributionResolver.weakWifiSignalDBm == -78)
+
+        DiagnosticThresholds.shared.reset()
+        #expect(SuitabilityEngine.Cutoff.lossWarnPct == 10.0)
+        #expect(HopAttributionResolver.weakWifiSignalDBm == -75)
+
+        // Parity against repo bin/hopwatch --capabilities when present
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let cli = repoRoot.appendingPathComponent("bin/hopwatch")
+        if FileManager.default.isExecutableFile(atPath: cli.path) {
+            let proc = Process()
+            proc.executableURL = cli
+            proc.arguments = ["--capabilities"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            #expect(proc.terminationStatus == 0)
+            let liveCaps = try JSONDecoder().decode(CLICapabilities.self, from: data)
+            let t = try #require(liveCaps.thresholds)
+            #expect(t.lossWarnPct == SuitabilityEngine.Cutoff.lossWarnPct)
+            #expect(t.lossCritPct == SuitabilityEngine.Cutoff.lossCritPct)
+            #expect(t.jitterWarnMs == SuitabilityEngine.Cutoff.jitterWarnMs)
+            #expect(t.mtuStandard == SuitabilityEngine.Cutoff.mtuStandard)
+            #expect(t.snrLowDb == SuitabilityEngine.Cutoff.snrLowDb)
+            #expect(t.wifiRssiWeakDbm == HopAttributionResolver.weakWifiSignalDBm)
+        }
+    }
 }

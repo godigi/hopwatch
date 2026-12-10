@@ -13,12 +13,12 @@ enum SuitabilityEngine {
     /// amber tile over a report that lists no finding is the contradiction
     /// this file used to produce.
     enum Cutoff {
-        static let lossWarnPct = 10.0
-        static let lossCritPct = 20.0
-        static let jitterWarnMs = 30.0
-        static let mtuStandard = 1400
+        static var lossWarnPct: Double { DiagnosticThresholds.shared.lossWarnPct }
+        static var lossCritPct: Double { DiagnosticThresholds.shared.lossCritPct }
+        static var jitterWarnMs: Double { DiagnosticThresholds.shared.jitterWarnMs }
+        static var mtuStandard: Int { DiagnosticThresholds.shared.mtuStandard }
         /// `THRESH_WIFI_SNR_LOW_DB`: W2 fires strictly below it.
-        static let snrLowDb = 20
+        static var snrLowDb: Int { DiagnosticThresholds.shared.snrLowDb }
     }
 
     struct Item: Identifiable, Equatable {

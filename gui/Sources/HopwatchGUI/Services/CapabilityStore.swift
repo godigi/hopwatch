@@ -147,6 +147,9 @@ actor CapabilityStore {
         if probing?.task == task {
             resolvedPath = path
             state = result
+            if case .modern(let caps) = result {
+                DiagnosticThresholds.shared.apply(caps.thresholds)
+            }
             if result.isRetryable { unavailableSince = Date() } else { unavailableSince = nil }
             probing = nil
         }

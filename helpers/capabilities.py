@@ -102,8 +102,43 @@ def _bool(name: str) -> bool:
     return os.environ.get(f"NETDIAG_CAP_{name}") == "1"
 
 
+def _num_env(env_key: str, *, as_int: bool = False) -> int | float | None:
+    raw = os.environ.get(env_key)
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw) if as_int else float(raw)
+    except ValueError:
+        return None
+
+
+def _thresholds() -> dict[str, int | float]:
+    """Read authoritative thresholds exported from lib/thresholds.sh.
+
+    Never supplies fallback numeric defaults: lib/thresholds.sh is the single
+    home for every cutoff.
+    """
+    specs = [
+        ("loss_warn_pct", "LOSS_WARN_PCT", False),
+        ("loss_crit_pct", "LOSS_CRIT_PCT", False),
+        ("jitter_warn_ms", "THRESH_LATENCY_JITTER_WARN_MS", False),
+        ("mtu_standard", "THRESH_MTU_STANDARD", True),
+        ("snr_low_db", "THRESH_WIFI_SNR_LOW_DB", True),
+        ("wifi_rssi_weak_dbm", "THRESH_WIFI_RSSI_WEAK_DBM", True),
+        ("wifi_tx_collapse_mbps", "THRESH_WIFI_TX_COLLAPSE_MBPS", True),
+        ("bufferbloat_b_ms", "THRESH_BUFFERBLOAT_B_MS", True),
+        ("bufferbloat_c_ms", "THRESH_BUFFERBLOAT_C_MS", True),
+    ]
+    out: dict[str, int | float] = {}
+    for key, env_key, as_int in specs:
+        val = _num_env(env_key, as_int=as_int)
+        if val is not None:
+            out[key] = val
+    return out
+
+
 def main() -> None:
-    doc = {
+    doc: dict[str, object] = {
         "schema": SCHEMA_CAPABILITIES,
         "version": _env("VERSION"),
         "schemas": {
@@ -125,6 +160,9 @@ def main() -> None:
             "gping": _bool("GPING"),
         },
     }
+    thresholds = _thresholds()
+    if thresholds:
+        doc["thresholds"] = thresholds
     json.dump(doc, sys.stdout, separators=(",", ":"))
     sys.stdout.write("\n")
     sys.stdout.flush()

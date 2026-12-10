@@ -305,3 +305,25 @@ assert run_schema >= 2, f'suitability shipped but schemas.run is still {run_sche
   [ "$status" -eq 0 ]
   [ "$output" = "hopwatch $VERSION" ]
 }
+
+@test "thresholds block mirrors authoritative lib/thresholds.sh cutoffs" {
+  # shellcheck source=../lib/thresholds.sh
+  . "$REPO/lib/thresholds.sh"
+  run "$NETDIAG" --capabilities
+  [ "$status" -eq 0 ]
+  printf '%s' "$output" | python3 -c "
+import json, sys
+t = json.load(sys.stdin)['thresholds']
+assert t['loss_warn_pct'] == float(sys.argv[1]), t
+assert t['loss_crit_pct'] == float(sys.argv[2]), t
+assert t['jitter_warn_ms'] == float(sys.argv[3]), t
+assert t['mtu_standard'] == int(sys.argv[4]), t
+assert t['snr_low_db'] == int(sys.argv[5]), t
+assert t['wifi_rssi_weak_dbm'] == int(sys.argv[6]), t
+assert t['wifi_tx_collapse_mbps'] == int(sys.argv[7]), t
+assert t['bufferbloat_b_ms'] == int(sys.argv[8]), t
+assert t['bufferbloat_c_ms'] == int(sys.argv[9]), t
+" "$LOSS_WARN_PCT" "$LOSS_CRIT_PCT" "$THRESH_LATENCY_JITTER_WARN_MS" \
+  "$THRESH_MTU_STANDARD" "$THRESH_WIFI_SNR_LOW_DB" "$THRESH_WIFI_RSSI_WEAK_DBM" \
+  "$THRESH_WIFI_TX_COLLAPSE_MBPS" "$THRESH_BUFFERBLOAT_B_MS" "$THRESH_BUFFERBLOAT_C_MS"
+}

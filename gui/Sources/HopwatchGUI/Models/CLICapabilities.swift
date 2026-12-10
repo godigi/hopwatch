@@ -28,8 +28,70 @@ struct CLICapabilities: Decodable, Sendable {
     /// the array's length or order."
     var features: Set<String> = []
     var deps: Deps = .init()
+    /// Authoritative diagnostic cutoffs published from `lib/thresholds.sh`.
+    /// Optional for backwards compatibility with older CLI builds.
+    var thresholds: Thresholds?
 
-    enum CodingKeys: String, CodingKey { case schema, version, schemas, features, deps }
+    enum CodingKeys: String, CodingKey { case schema, version, schemas, features, deps, thresholds }
+
+    struct Thresholds: Decodable, Sendable, Equatable {
+        var lossWarnPct: Double?
+        var lossCritPct: Double?
+        var jitterWarnMs: Double?
+        var mtuStandard: Int?
+        var snrLowDb: Int?
+        var wifiRssiWeakDbm: Int?
+        var wifiTxCollapseMbps: Int?
+        var bufferbloatBMs: Int?
+        var bufferbloatCMs: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case lossWarnPct = "loss_warn_pct"
+            case lossCritPct = "loss_crit_pct"
+            case jitterWarnMs = "jitter_warn_ms"
+            case mtuStandard = "mtu_standard"
+            case snrLowDb = "snr_low_db"
+            case wifiRssiWeakDbm = "wifi_rssi_weak_dbm"
+            case wifiTxCollapseMbps = "wifi_tx_collapse_mbps"
+            case bufferbloatBMs = "bufferbloat_b_ms"
+            case bufferbloatCMs = "bufferbloat_c_ms"
+        }
+
+        init(
+            lossWarnPct: Double? = nil,
+            lossCritPct: Double? = nil,
+            jitterWarnMs: Double? = nil,
+            mtuStandard: Int? = nil,
+            snrLowDb: Int? = nil,
+            wifiRssiWeakDbm: Int? = nil,
+            wifiTxCollapseMbps: Int? = nil,
+            bufferbloatBMs: Int? = nil,
+            bufferbloatCMs: Int? = nil
+        ) {
+            self.lossWarnPct = lossWarnPct
+            self.lossCritPct = lossCritPct
+            self.jitterWarnMs = jitterWarnMs
+            self.mtuStandard = mtuStandard
+            self.snrLowDb = snrLowDb
+            self.wifiRssiWeakDbm = wifiRssiWeakDbm
+            self.wifiTxCollapseMbps = wifiTxCollapseMbps
+            self.bufferbloatBMs = bufferbloatBMs
+            self.bufferbloatCMs = bufferbloatCMs
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            lossWarnPct = c.lenient(.lossWarnPct)
+            lossCritPct = c.lenient(.lossCritPct)
+            jitterWarnMs = c.lenient(.jitterWarnMs)
+            mtuStandard = c.lenient(.mtuStandard)
+            snrLowDb = c.lenient(.snrLowDb)
+            wifiRssiWeakDbm = c.lenient(.wifiRssiWeakDbm)
+            wifiTxCollapseMbps = c.lenient(.wifiTxCollapseMbps)
+            bufferbloatBMs = c.lenient(.bufferbloatBMs)
+            bufferbloatCMs = c.lenient(.bufferbloatCMs)
+        }
+    }
 
     /// Whether `feature` (one of the strings docs/JSON-SCHEMA.md's
     /// `features` array can carry) is in the set this CLI reported.
@@ -59,7 +121,41 @@ extension CLICapabilities {
         schemas = c.lenient(.schemas)
         features = c.lenient(.features, [])
         deps = c.lenient(.deps, .init())
+        thresholds = c.lenient(.thresholds)
     }
+}
+
+/// Thread-safe holder for the CLI's authoritative diagnostic thresholds from
+/// `hopwatch --capabilities`. Synced automatically by `CapabilityStore` on
+/// handshake; retains cold-start fallbacks mirroring `lib/thresholds.sh` until
+/// the CLI responds.
+final class DiagnosticThresholds: @unchecked Sendable {
+    static let shared = DiagnosticThresholds()
+
+    private let lock = NSLock()
+    private var active = CLICapabilities.Thresholds()
+
+    private init() {}
+
+    func apply(_ thresholds: CLICapabilities.Thresholds?) {
+        lock.lock()
+        active = thresholds ?? CLICapabilities.Thresholds()
+        lock.unlock()
+    }
+
+    func reset() {
+        apply(nil)
+    }
+
+    var lossWarnPct: Double { lock.withLock { active.lossWarnPct ?? 10.0 } }
+    var lossCritPct: Double { lock.withLock { active.lossCritPct ?? 20.0 } }
+    var jitterWarnMs: Double { lock.withLock { active.jitterWarnMs ?? 30.0 } }
+    var mtuStandard: Int { lock.withLock { active.mtuStandard ?? 1400 } }
+    var snrLowDb: Int { lock.withLock { active.snrLowDb ?? 20 } }
+    var wifiRssiWeakDbm: Int { lock.withLock { active.wifiRssiWeakDbm ?? -75 } }
+    var wifiTxCollapseMbps: Int { lock.withLock { active.wifiTxCollapseMbps ?? 54 } }
+    var bufferbloatBMs: Int { lock.withLock { active.bufferbloatBMs ?? 30 } }
+    var bufferbloatCMs: Int { lock.withLock { active.bufferbloatCMs ?? 60 } }
 }
 
 extension CLICapabilities.Deps {
