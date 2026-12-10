@@ -28,7 +28,7 @@ reviews:
         - The CLI (lib/thresholds.sh + --capabilities) is the single source of truth for diagnostic cutoffs; avoid suggesting hardcoded threshold duplication.
     - path: "gui/Tests/**"
       instructions: |
-        - GUI tests run on stock macOS CI runners without Homebrew Bash 5 installed; flag tests that hard-fail when bin/hopwatch exits 3.
+        - GUI tests run on stock macOS CI runners without Homebrew Bash 5 installed; flag tests that shell out to bin/hopwatch without checking for Bash 5 availability first (do not blanket-skip all exit-3 failures, since Python helper errors also exit 3).
         - Swift Testing runs suites in parallel; flag tests that mutate shared global singletons (e.g., DiagnosticThresholds.shared) without isolation.
     - path: "CHANGELOG.md"
       instructions: |

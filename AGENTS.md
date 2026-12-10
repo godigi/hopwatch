@@ -38,7 +38,7 @@ Every change that lands on `main` represents a released version that users can d
 
 ### 3a. PR Review & CodeRabbit Triage Gate (Required Before Merge)
 CodeRabbit runs automatically on every PR and posts findings as `COMMENTED` reviews (which do not block `--auto` merge on their own). Before merging or enabling `--auto` merge on any PR:
-1. **Wait for all checks & CodeRabbit to finish on the current HEAD commit:** Check `gh pr view <N> --json statusCheckRollup` (or wait reactively with `gh event listen`) until `bats`, `shellcheck`, `gui`, and `CodeRabbit` all complete.
+1. **Wait for all checks & CodeRabbit to succeed on the current HEAD commit:** Check `gh pr view <N> --json headRefOid,statusCheckRollup` (or wait reactively with `gh event listen`) until `bats`, `shellcheck`, `gui`, and `CodeRabbit` all complete with `conclusion == "SUCCESS"` on the current HEAD (if CodeRabbit skipped or failed, re-request review before proceeding).
 2. **Fetch and read all review comments & review bodies:** Run both `gh api repos/godigi/hopwatch/pulls/<N>/comments --paginate` (inline diff comments) and `gh api repos/godigi/hopwatch/pulls/<N>/reviews --paginate` (review-level summaries/findings), and inspect every finding.
 3. **Triage honestly:**
    - **Fix immediately:** All **Major**, **Critical**, **Security**, crash/race, CI failure, and concrete functional-correctness findings, adding regression tests where appropriate.
