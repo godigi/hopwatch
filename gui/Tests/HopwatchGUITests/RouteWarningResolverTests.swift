@@ -431,4 +431,31 @@ import Testing
         #expect(health.internet == .unknown)
         #expect(health.wifiLegPill == nil)
     }
+
+    @Test func filteredInternetLossDoesNotEscalateWarningToCritical() {
+        let route = RouteWarningResolver.Result(
+            isWifiLaggy: false,
+            macStatusGood: true,
+            routerWarn: false,
+            internetWarn: true,
+            culpritHop: "internet"
+        )
+        let health = RouteWarningResolver.resolveThreeTierHealth(
+            route: route,
+            linkDown: false,
+            macKnown: true,
+            routerMeasured: true,
+            internetMeasured: true,
+            isWiFi: true,
+            gwLoss: 0.0,
+            inetLoss: 100.0,
+            wifiTxRateMbps: 433.0,
+            wifiRSSI: -52,
+            isCriticalStage: false,
+            firedRules: ["ICMP-1", "D1"],
+            gatewayPingFiltered: false,
+            internetPingFiltered: true
+        )
+        #expect(health.internet == .warning)
+    }
 }

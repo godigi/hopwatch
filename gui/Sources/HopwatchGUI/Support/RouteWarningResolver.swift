@@ -223,19 +223,23 @@ enum RouteWarningResolver {
         wifiTxRateMbps: Double?,
         wifiRSSI: Int?,
         isCriticalStage: Bool,
-        firedRules: Set<String>
+        firedRules: Set<String>,
+        gatewayPingFiltered: Bool = false,
+        internetPingFiltered: Bool = false
     ) -> ThreeTierHealth {
         let thresholds = DiagnosticThresholds.shared
         let critLoss = thresholds.lossCritPct
         let txCollapse = Double(thresholds.wifiTxCollapseMbps)
         let weakRssi = thresholds.wifiRssiWeakDbm
+        let effectiveGwLoss = gatewayPingFiltered ? nil : gwLoss
+        let effectiveInetLoss = internetPingFiltered ? nil : inetLoss
 
         let mac: HopSeverity = {
             if linkDown { return .down }
             if !macKnown { return .unknown }
             if !route.macStatusGood {
                 let criticalMac = isCriticalStage
-                    || (gwLoss ?? 0) >= critLoss
+                    || (effectiveGwLoss ?? 0) >= critLoss
                     || firedRules.contains("W4")
                     || firedRules.contains("W5")
                     || firedRules.contains("WJ-1")
@@ -247,7 +251,7 @@ enum RouteWarningResolver {
         let router: HopSeverity = {
             if linkDown { return .unknown }
             if route.routerWarn {
-                let criticalRouter = (gwLoss ?? 0) >= critLoss
+                let criticalRouter = (effectiveGwLoss ?? 0) >= critLoss
                     || firedRules.contains("G2")
                     || firedRules.contains("G1")
                     || (isCriticalStage && route.culpritHop == "router")
@@ -260,7 +264,7 @@ enum RouteWarningResolver {
         let internet: HopSeverity = {
             if linkDown { return .unknown }
             if route.internetWarn {
-                let criticalInternet = (inetLoss ?? 0) >= critLoss
+                let criticalInternet = (effectiveInetLoss ?? 0) >= critLoss
                     || firedRules.contains("L1")
                     || firedRules.contains("N1")
                     || (isCriticalStage && route.culpritHop == "internet")

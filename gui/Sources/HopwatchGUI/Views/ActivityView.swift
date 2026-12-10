@@ -290,7 +290,7 @@ struct ActivityView: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(
-                        selected ? Theme.ColorToken.blue.opacity(0.18) : Theme.ColorToken.neutralWash,
+                        selected ? Theme.ColorToken.nodeBackground : Theme.ColorToken.neutralWash,
                         in: Capsule()
                     )
             }
@@ -636,7 +636,7 @@ struct ActivityView: View {
         let calendar = Calendar.current
         var grouped: [Date: [ActivityEntry]] = [:]
         for entry in entries {
-            let startOfDay = calendar.startOfDay(for: entry.latest)
+            let startOfDay = calendar.startOfDay(for: entry.earliest)
             grouped[startOfDay, default: []].append(entry)
         }
         return grouped.keys.sorted(by: >).map { day in

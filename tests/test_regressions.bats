@@ -477,3 +477,17 @@ assert rows[1]["elapsed_ms"] == 18.0, rows[1]
   diagnosis_run >/dev/null
   [[ "${DIAG[0]}" == *"failing to look them up"* ]]
 }
+
+@test "_parse_trace_lines preserves scoped IPv6 link-local addresses" {
+  # shellcheck source=../lib/traceroute.sh
+  . "$REPO/lib/traceroute.sh"
+  run _parse_trace_lines <<'EOF'
+ 1  fe80::1%en0  4.123 ms
+ 2  2001:4860:4860::8888  12.456 ms
+ 3  *
+EOF
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "1|fe80::1%en0|4.123" ]
+  [ "${lines[1]}" = "2|2001:4860:4860::8888|12.456" ]
+  [ "${lines[2]}" = "3||" ]
+}

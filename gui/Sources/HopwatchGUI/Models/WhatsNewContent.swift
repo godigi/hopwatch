@@ -246,7 +246,12 @@ struct WhatsNewContent: Equatable, Sendable {
             if preservedProductNames.contains(token.lowercased()) {
                 return false
             }
-            if token.contains("/") || token.contains("+") || token.contains("*") || token.contains("_") {
+            let pathPrefixes = ["lib/", "bin/", "gui/", "helpers/", "scripts/", "docs/", "tests/", ".github/", "casks/"]
+            let lowerToken = token.lowercased()
+            if pathPrefixes.contains(where: { lowerToken.hasPrefix($0) }) {
+                return true
+            }
+            if token.contains("+") || token.contains("*") || token.contains("_") {
                 return true
             }
             if token.range(of: #"(?i)\.(sh|py|swift|rb|yml|yaml|json|md|bats|toml|plist|txt)$"#, options: .regularExpression) != nil {

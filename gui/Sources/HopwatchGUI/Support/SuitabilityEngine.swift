@@ -589,8 +589,12 @@ enum SuitabilityEngine {
                 streamMetric = LossFormatter.formatLoss(loss)
             } else if inputs.firedRules.contains("W4") {
                 streamMetric = "Slow Wi-Fi"
-            } else if inputs.firedRules.contains(where: { $0 == "W1" || $0 == "W2" || $0 == "W6" }) {
+            } else if inputs.firedRules.contains("W1") {
                 streamMetric = "Weak Wi-Fi"
+            } else if inputs.firedRules.contains("W2") {
+                streamMetric = "Wi-Fi interference"
+            } else if inputs.firedRules.contains("W6") {
+                streamMetric = "Wi-Fi contention"
             } else if inputs.firedRules.contains(where: { $0 == "D1" || $0 == "D7" || $0 == "DNS-1" }) {
                 streamMetric = "DNS issue"
             } else if loss > 0 {
@@ -848,9 +852,15 @@ enum SuitabilityEngine {
             } else if inputs.firedRules.contains("W4") {
                 metric = "Slow Wi-Fi"
                 help = "Collapsed Wi-Fi transmit rate may cause slow or dropping VPN sessions"
-            } else if inputs.firedRules.contains(where: { $0 == "W1" || $0 == "W2" || $0 == "W6" }) {
+            } else if inputs.firedRules.contains("W1") {
                 metric = "Weak Wi-Fi"
-                help = "Wi-Fi link issues may cause intermittent VPN reconnects"
+                help = "Weak Wi-Fi signal may cause intermittent VPN reconnects"
+            } else if inputs.firedRules.contains("W2") {
+                metric = "Wi-Fi interference"
+                help = "Wi-Fi radio interference may cause intermittent VPN reconnects"
+            } else if inputs.firedRules.contains("W6") {
+                metric = "Wi-Fi contention"
+                help = "Wi-Fi channel contention may cause intermittent VPN reconnects"
             } else if inputs.firedRules.contains(where: { $0 == "D1" || $0 == "D7" || $0 == "DNS-1" }) {
                 metric = "DNS issue"
                 help = "DNS resolution issues may prevent VPN endpoints from reconnecting cleanly"

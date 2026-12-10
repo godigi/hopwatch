@@ -755,7 +755,9 @@ struct DropdownView: View {
             wifiTxRateMbps: txRate,
             wifiRSSI: resolvedRSSI,
             isCriticalStage: isStageCritical,
-            firedRules: firedRules
+            firedRules: firedRules,
+            gatewayPingFiltered: lossFiltering.filters(.gateway),
+            internetPingFiltered: lossFiltering.filters(.internet)
         )
     }
 

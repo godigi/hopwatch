@@ -806,9 +806,12 @@ struct HomeView: View {
         // Surface live monitor-detected issues (e.g. W4, L2, D1) that haven't yet
         // crossed an alert dwell or produced a full-scan diagnosis, so Findings
         // never contradicts a degraded Hero banner with "No active issues detected".
+        let informationalFallbackRules: Set<String> = ["VPN-1", "FW-1", "PX-1", "DH-2", "W3", "W6", "TCP-1", "ICMP-1"]
         for ruleID in liveRules where !seenRuleIDs.contains(ruleID) {
             let rule = catalog?[ruleID]
-            if let sev = rule?.severity, sev == "info", ruleID != "AV-2" {
+            if let sev = rule?.severity {
+                if sev == "info" && ruleID != "AV-2" { continue }
+            } else if informationalFallbackRules.contains(ruleID) {
                 continue
             }
             let fallback = PlainEnglishTranslator.translate(ruleId: ruleID)
@@ -1434,7 +1437,9 @@ struct HomeView: View {
             wifiTxRateMbps: txRate,
             wifiRSSI: resolvedRSSI,
             isCriticalStage: isStageCritical,
-            firedRules: firedRules
+            firedRules: firedRules,
+            gatewayPingFiltered: lossFiltering.filters(.gateway),
+            internetPingFiltered: lossFiltering.filters(.internet)
         )
     }
 

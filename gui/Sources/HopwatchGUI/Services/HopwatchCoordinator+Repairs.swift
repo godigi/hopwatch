@@ -257,7 +257,7 @@ extension HopwatchCoordinator {
                 || sample.publicInfo.ip != nil
         case .repair(_, let ruleID):
             return !sample.status.rules.contains(ruleID)
-                && sample.status.severity == "ok"
+                && sample.health == .healthy
         }
     }
 
@@ -265,6 +265,8 @@ extension HopwatchCoordinator {
         recoveryVerificationTask?.cancel()
         let maxAttempts = max(1, recoveryMaxAttempts)
         let generation = connectionGeneration
+        let baselineSeq = liveSample?.seq
+        let baselineTimestamp = liveSample?.timestamp
         recoveryVerification = RecoveryVerification(
             kind: kind,
             phase: .probing(attempt: 1, maxAttempts: maxAttempts)
@@ -285,8 +287,10 @@ extension HopwatchCoordinator {
                 }
                 guard !Task.isCancelled, self.connectionGeneration == generation else { return }
                 if self.recoveryVerification?.isRecovered == true { return }
-                if self.isRecoverySatisfied(for: kind) {
-                    self.completeRecoveryVerification(for: kind, sample: self.liveSample)
+                if let latest = self.liveSample,
+                   (latest.seq != baselineSeq || latest.timestamp != baselineTimestamp),
+                   self.isRecoverySatisfied(for: kind, sample: latest) {
+                    self.completeRecoveryVerification(for: kind, sample: latest)
                     return
                 }
             }

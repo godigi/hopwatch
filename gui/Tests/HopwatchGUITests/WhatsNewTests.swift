@@ -181,6 +181,10 @@ struct WhatsNewTests {
             WhatsNewContent.cleanTitle("Quick Toggle (Beta)")
                 == "Quick Toggle (Beta)"
         )
+        #expect(
+            WhatsNewContent.cleanTitle("Dual-Stack Probes (IPv4/IPv6)")
+                == "Dual-Stack Probes (IPv4/IPv6)"
+        )
     }
 
     @Test("date formatting converts ISO date to friendly English date")

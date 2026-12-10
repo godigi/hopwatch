@@ -30,7 +30,7 @@ _parse_trace_lines() {
       # Start at field 2: field 1 is the hop number and must never be
       # mistaken for an address or a timing.
       for (i = 2; i <= NF; i++) {
-        if (ip == "" && ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || $i ~ /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/)) ip = $i
+        if (ip == "" && ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || $i ~ /^[0-9a-fA-F:]+:[0-9a-fA-F:]*(%[0-9a-zA-Z._-]+)?$/)) ip = $i
         else if (ip != "" && rtt == "" && $i ~ /^[0-9]+\.[0-9]+$/) rtt = $i
       }
       print $1 "|" ip "|" rtt

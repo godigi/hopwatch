@@ -309,8 +309,21 @@ struct UpdateCheckerTests {
         #expect(!adHoc.isDeveloperSigned)
 
         let otherTeam = UpdateChecker.SigningIdentity(teamIdentifier: "EVIL999999", authorities: ["Developer ID Application: Other"])
-        let localCert = UpdateChecker.SigningIdentity(teamIdentifier: nil, authorities: ["Hopwatch Local Dev"])
-        let otherLocalCert = UpdateChecker.SigningIdentity(teamIdentifier: nil, authorities: ["Untrusted Self Signed"])
+        let localCert = UpdateChecker.SigningIdentity(
+            teamIdentifier: nil,
+            authorities: ["Hopwatch Local Dev"],
+            leafCertificateSHA256: String(repeating: "a", count: 64)
+        )
+        let sameNameDifferentKeyCert = UpdateChecker.SigningIdentity(
+            teamIdentifier: nil,
+            authorities: ["Hopwatch Local Dev"],
+            leafCertificateSHA256: String(repeating: "b", count: 64)
+        )
+        let otherLocalCert = UpdateChecker.SigningIdentity(
+            teamIdentifier: nil,
+            authorities: ["Untrusted Self Signed"],
+            leafCertificateSHA256: String(repeating: "c", count: 64)
+        )
 
         // Same Team ID passes; different Team ID or ad-hoc downgrade is rejected
         #expect(UpdateChecker.signingIdentityMatches(current: devID, candidate: devID))
@@ -318,9 +331,10 @@ struct UpdateCheckerTests {
         #expect(!UpdateChecker.signingIdentityMatches(current: devID, candidate: adHoc))
         #expect(!UpdateChecker.signingIdentityMatches(current: devID, candidate: localCert))
 
-        // Local self-signed cert accepts matching cert or upgrade to a real Team-signed release, rejects unknown certs
+        // Local self-signed cert pins to exact leaf cert SHA-256 (same CN with a different key is rejected!)
         #expect(UpdateChecker.signingIdentityMatches(current: localCert, candidate: localCert))
         #expect(UpdateChecker.signingIdentityMatches(current: localCert, candidate: devID))
+        #expect(!UpdateChecker.signingIdentityMatches(current: localCert, candidate: sameNameDifferentKeyCert))
         #expect(!UpdateChecker.signingIdentityMatches(current: localCert, candidate: otherLocalCert))
         #expect(!UpdateChecker.signingIdentityMatches(current: localCert, candidate: adHoc))
 

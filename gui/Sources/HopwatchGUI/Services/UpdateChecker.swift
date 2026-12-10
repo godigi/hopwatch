@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Security
 import SwiftUI
 import os.log
 
@@ -306,6 +307,13 @@ final class UpdateChecker {
                 try Task.checkCancellation()
                 if let appPath, self.availableRelease?.cleanVersion == targetVersion {
                     try await Self.verifyAppBundle(at: appPath, againstCurrentBundle: Bundle.main.bundleURL)
+                    try Task.checkCancellation()
+                    guard self.preloadingVersion == targetVersion,
+                          self.availableRelease?.cleanVersion == targetVersion else {
+                        try? FileManager.default.removeItem(at: tempDir)
+                        if self.preloadTempDir == tempDir { self.preloadTempDir = nil }
+                        return
+                    }
                     self.preloadedAppPath = appPath
                     self.preloadedVersion = targetVersion
                     self.isPreloaded = true
@@ -455,6 +463,11 @@ final class UpdateChecker {
                     self.downloadProgress = 0.97
                     self.statusMessage = "Verifying signature…"
                     try await Self.verifyAppBundle(at: appPath, againstCurrentBundle: Bundle.main.bundleURL)
+                    try Task.checkCancellation()
+                    guard self.installGeneration == gen else {
+                        try? FileManager.default.removeItem(at: tempDir)
+                        return
+                    }
                     self.downloadProgress = 1.0
                     self.statusMessage = "Relaunching…"
                     self.replaceAndRelaunch(withAppAt: appPath)
@@ -522,6 +535,13 @@ final class UpdateChecker {
     struct SigningIdentity: Equatable, Sendable {
         let teamIdentifier: String?
         let authorities: [String]
+        let leafCertificateSHA256: String?
+
+        init(teamIdentifier: String?, authorities: [String], leafCertificateSHA256: String? = nil) {
+            self.teamIdentifier = teamIdentifier
+            self.authorities = authorities
+            self.leafCertificateSHA256 = leafCertificateSHA256
+        }
 
         var isDeveloperSigned: Bool { teamIdentifier != nil }
 
@@ -530,6 +550,9 @@ final class UpdateChecker {
                 return "Team \(teamIdentifier)"
             }
             if let firstAuthority = authorities.first {
+                if let fp = leafCertificateSHA256 {
+                    return "\(firstAuthority) (\(fp.prefix(12)))"
+                }
                 return firstAuthority
             }
             return "ad-hoc"
@@ -633,8 +656,9 @@ final class UpdateChecker {
     ///
     /// - If the running app is signed with an Apple Team ID (Developer ID / Apple Development),
     ///   the candidate MUST carry the exact same Team ID (blocking tampering and ad-hoc downgrades).
-    /// - If the running app uses a local self-signed certificate (authority with no Team ID),
-    ///   the candidate must match that authority or upgrade to a Team-signed release.
+    /// - If the running app uses a local self-signed certificate (no Apple Team ID),
+    ///   the candidate must be signed by the exact same leaf certificate (matching SHA-256
+    ///   certificate fingerprint, never common name alone) or upgrade to a Team-signed release.
     /// - If the running app is ad-hoc signed, any validly signed candidate is accepted.
     nonisolated static func signingIdentityMatches(
         current: SigningIdentity,
@@ -643,38 +667,94 @@ final class UpdateChecker {
         if let currentTeam = current.teamIdentifier {
             return candidate.teamIdentifier == currentTeam
         }
-        if let currentAuthority = current.authorities.first {
+        if current.leafCertificateSHA256 != nil || !current.authorities.isEmpty {
             if candidate.teamIdentifier != nil {
                 return true
             }
-            return candidate.authorities.first == currentAuthority
+            guard let currentFP = current.leafCertificateSHA256,
+                  let candidateFP = candidate.leafCertificateSHA256 else {
+                return false
+            }
+            return currentFP == candidateFP
         }
         return true
     }
 
+    /// Reads the code-signing identity (Apple Team ID, certificate authority names,
+    /// and cryptographic SHA-256 fingerprint of the leaf signing certificate) directly
+    /// via macOS Security.framework (`SecStaticCodeCreateWithPath`).
+    nonisolated static func readSigningIdentity(forBundleAt url: URL) throws -> SigningIdentity {
+        var staticCode: SecStaticCode?
+        let createStatus = SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode)
+        guard createStatus == errSecSuccess, let code = staticCode else {
+            throw UpdateVerificationError.invalidCodeSignature(
+                reason: "SecStaticCodeCreateWithPath failed (\(createStatus))"
+            )
+        }
+        var infoCF: CFDictionary?
+        let infoStatus = SecCodeCopySigningInformation(
+            code,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &infoCF
+        )
+        guard infoStatus == errSecSuccess, let info = infoCF as? [String: Any] else {
+            throw UpdateVerificationError.invalidCodeSignature(
+                reason: "SecCodeCopySigningInformation failed (\(infoStatus))"
+            )
+        }
+
+        let rawTeam = (info[kSecCodeInfoTeamIdentifier as String] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let teamID = (rawTeam?.isEmpty == false && rawTeam?.lowercased() != "not set") ? rawTeam : nil
+
+        let certs = (info[kSecCodeInfoCertificates as String] as? [SecCertificate]) ?? []
+        let authorities: [String] = certs.compactMap { cert in
+            SecCertificateCopySubjectSummary(cert) as String?
+        }
+        let leafFP: String? = certs.first.map { cert in
+            let der = SecCertificateCopyData(cert) as Data
+            return SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
+        }
+
+        return SigningIdentity(
+            teamIdentifier: teamID,
+            authorities: authorities,
+            leafCertificateSHA256: leafFP
+        )
+    }
+
     /// Verifies the extracted `.app` bundle's strict macOS code signature and pins its
-    /// signing identity against the currently running `.app` bundle.
+    /// signing identity (Team ID or leaf certificate fingerprint) against the currently
+    /// running `.app` bundle.
     nonisolated static func verifyAppBundle(
         at candidateAppPath: String,
         againstCurrentBundle currentBundleURL: URL
     ) async throws {
+        try Task.checkCancellation()
         do {
             try await runTool("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidateAppPath])
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw UpdateVerificationError.invalidCodeSignature(reason: error.localizedDescription)
         }
 
+        try Task.checkCancellation()
         guard currentBundleURL.pathExtension == "app" else { return }
-        guard let currentOutput = try? await runToolCapturingOutput(
-            "/usr/bin/codesign", ["-dv", "--verbose=4", currentBundleURL.path]
-        ) else {
+
+        let currentIdentity: SigningIdentity
+        do {
+            currentIdentity = try readSigningIdentity(forBundleAt: currentBundleURL)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
             return
         }
-        let candidateOutput = try await runToolCapturingOutput(
-            "/usr/bin/codesign", ["-dv", "--verbose=4", candidateAppPath]
-        )
-        let currentIdentity = parseSigningIdentity(fromCodesignOutput: currentOutput)
-        let candidateIdentity = parseSigningIdentity(fromCodesignOutput: candidateOutput)
+
+        let candidateURL = URL(fileURLWithPath: candidateAppPath)
+        let candidateIdentity = try readSigningIdentity(forBundleAt: candidateURL)
+        try Task.checkCancellation()
+
         guard signingIdentityMatches(current: currentIdentity, candidate: candidateIdentity) else {
             throw UpdateVerificationError.signingIdentityMismatch(
                 expected: currentIdentity.displayDescription,

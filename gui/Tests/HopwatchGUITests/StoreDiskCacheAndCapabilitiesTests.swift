@@ -143,12 +143,36 @@ import Testing
         #expect(isolated.lossWarnPct == 10.0)
         #expect(isolated.wifiRssiWeakDbm == -75)
 
-        // Parity against repo bin/hopwatch --capabilities when present (read-only on .shared)
+        // Parity against repo lib/thresholds.sh (always runs, even on stock macOS CI
+        // runners that don't install Homebrew Bash 5 for the GUI job).
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
+        let thresholdsFile = repoRoot.appendingPathComponent("lib/thresholds.sh")
+        if let content = try? String(contentsOf: thresholdsFile, encoding: .utf8) {
+            func parseThreshold(_ name: String) -> String? {
+                for line in content.split(whereSeparator: \.isNewline) {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("\(name)=") {
+                        var raw = String(trimmed.dropFirst(name.count + 1))
+                        if let hash = raw.firstIndex(of: "#") { raw = String(raw[..<hash]) }
+                        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                    }
+                }
+                return nil
+            }
+            #expect(parseThreshold("LOSS_WARN_PCT").flatMap(Double.init) == SuitabilityEngine.Cutoff.lossWarnPct)
+            #expect(parseThreshold("LOSS_CRIT_PCT").flatMap(Double.init) == SuitabilityEngine.Cutoff.lossCritPct)
+            #expect(parseThreshold("THRESH_LATENCY_JITTER_WARN_MS").flatMap(Double.init) == SuitabilityEngine.Cutoff.jitterWarnMs)
+            #expect(parseThreshold("THRESH_MTU_STANDARD").flatMap(Int.init) == SuitabilityEngine.Cutoff.mtuStandard)
+            #expect(parseThreshold("THRESH_WIFI_SNR_LOW_DB").flatMap(Int.init) == SuitabilityEngine.Cutoff.snrLowDb)
+            #expect(parseThreshold("THRESH_WIFI_RSSI_WEAK_DBM").flatMap(Int.init) == HopAttributionResolver.weakWifiSignalDBm)
+        }
+
+        // End-to-end parity against bin/hopwatch --capabilities whenever Bash 5+ is present
         let cli = repoRoot.appendingPathComponent("bin/hopwatch")
         if FileManager.default.isExecutableFile(atPath: cli.path) {
             let proc = Process()
@@ -160,15 +184,18 @@ import Testing
             try proc.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
-            #expect(proc.terminationStatus == 0)
-            let liveCaps = try JSONDecoder().decode(CLICapabilities.self, from: data)
-            let t = try #require(liveCaps.thresholds)
-            #expect(t.lossWarnPct == SuitabilityEngine.Cutoff.lossWarnPct)
-            #expect(t.lossCritPct == SuitabilityEngine.Cutoff.lossCritPct)
-            #expect(t.jitterWarnMs == SuitabilityEngine.Cutoff.jitterWarnMs)
-            #expect(t.mtuStandard == SuitabilityEngine.Cutoff.mtuStandard)
-            #expect(t.snrLowDb == SuitabilityEngine.Cutoff.snrLowDb)
-            #expect(t.wifiRssiWeakDbm == HopAttributionResolver.weakWifiSignalDBm)
+            // Exit 3 means Bash 5+ isn't installed on this CI runner; otherwise require clean JSON parity.
+            if proc.terminationStatus != 3 {
+                #expect(proc.terminationStatus == 0)
+                let liveCaps = try JSONDecoder().decode(CLICapabilities.self, from: data)
+                let t = try #require(liveCaps.thresholds)
+                #expect(t.lossWarnPct == SuitabilityEngine.Cutoff.lossWarnPct)
+                #expect(t.lossCritPct == SuitabilityEngine.Cutoff.lossCritPct)
+                #expect(t.jitterWarnMs == SuitabilityEngine.Cutoff.jitterWarnMs)
+                #expect(t.mtuStandard == SuitabilityEngine.Cutoff.mtuStandard)
+                #expect(t.snrLowDb == SuitabilityEngine.Cutoff.snrLowDb)
+                #expect(t.wifiRssiWeakDbm == HopAttributionResolver.weakWifiSignalDBm)
+            }
         }
     }
 }

@@ -188,7 +188,7 @@ extension HopwatchCoordinator {
         return ruleID == "SOCK-1" || ruleID == "CONN-1" || ruleID == "HOG-1"
             || ruleID == "D1" || ruleID == "D7"
             || ruleID == "L1" || ruleID == "L2"
-            || ruleID == "W1" || ruleID == "W2" || ruleID == "W4" || ruleID == "W6"
+            || ruleID == "W1" || ruleID == "W4"
             || ruleID == "BR-1" || ruleID == "TCP-1" || ruleID == "ICMP-1" || ruleID == "VPN-1"
             || ruleID == "P1" || ruleID == "P2" || ruleID == "P3"
             || ruleID.hasPrefix("G")

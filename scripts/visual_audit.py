@@ -260,6 +260,25 @@ def run_gui_audit(out_dir: Path) -> int:
         return proc.returncode
 
 
+def clean_audit_screenshots(out_dir: Path) -> None:
+    """Remove only Hopwatch visual-audit screenshots so unrelated PNGs in --out are untouched."""
+    owned_prefixes = ("dropdown-", "home-", "tab-", "view-")
+    manifest_path = out_dir / "manifest.json"
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for scenario in manifest.get("scenarios", []):
+                names = [scenario.get("dropdownLight")] + list(scenario.get("extraScreenshots", []))
+                for name in names:
+                    if isinstance(name, str) and name.endswith(".png") and "/" not in name and "\\" not in name:
+                        (out_dir / name).unlink(missing_ok=True)
+        except Exception:
+            pass
+    for stale_png in out_dir.glob("*.png"):
+        if stale_png.name.startswith(owned_prefixes):
+            stale_png.unlink(missing_ok=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Output directory for screenshots & HTML report")
@@ -267,9 +286,6 @@ def main() -> int:
     args = parser.parse_args()
 
     out_dir = args.out.resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for stale_png in out_dir.glob("*.png"):
-        stale_png.unlink(missing_ok=True)
 
     print("=== Stage 1: CLI Monitor Simulation ===")
     cli_failures = run_cli_simulation()
@@ -277,6 +293,9 @@ def main() -> int:
         for f in cli_failures:
             print(f"[FAIL] {f}", file=sys.stderr)
         return 1
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    clean_audit_screenshots(out_dir)
 
     print("\n=== Stage 2: GUI Live Simulation & Visual Audit ===")
     gui_rc = run_gui_audit(out_dir)

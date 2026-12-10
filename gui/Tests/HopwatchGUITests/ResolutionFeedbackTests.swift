@@ -308,6 +308,7 @@ import Testing
         var cleanSample = MonitorSample()
         cleanSample.link.up = true
         cleanSample.internet.rttAvgMs = 14.0
+        cleanSample.status.measurement = "measured"
         cleanSample.status.severity = "ok"
         cleanSample.status.rules = []
         coord.handleSample(cleanSample)
@@ -333,5 +334,44 @@ import Testing
         // Switching networks cancels the pending verification cleanly.
         coord.invalidateCurrentConnection()
         #expect(coord.recoveryVerification == nil)
+    }
+
+    @MainActor
+    @Test func repairRecoveryAcceptsHealthyVPNInfoSeverityAndIgnoresStalePreActionSample() async {
+        let coord = HopwatchCoordinator()
+        coord.recoveryProbeInterval = .milliseconds(15)
+        coord.recoveryMaxAttempts = 2
+        coord.recoveryRecoveredDisplayDuration = .seconds(30)
+
+        // Pre-action healthy sample already in monitor before action starts
+        var stalePreAction = MonitorSample()
+        stalePreAction.seq = 10
+        stalePreAction.link.up = true
+        stalePreAction.status.measurement = "measured"
+        stalePreAction.status.severity = "ok"
+        stalePreAction.internet.rttAvgMs = 18.0
+        coord.handleSample(stalePreAction)
+
+        // Begin recovery; stale pre-action sample (seq=10) must NOT falsely confirm recovery!
+        coord.beginRecoveryVerification(kind: .repair(label: "Reconnect Wi-Fi", ruleID: "WJ-1"))
+        await coord.awaitRecoveryVerificationForTesting()
+        if case .timedOut = coord.recoveryVerification?.phase {
+            // expected — no new post-action sample arrived
+        } else {
+            Issue.record("Stale pre-action sample should not confirm recovery; got \(String(describing: coord.recoveryVerification?.phase))")
+        }
+
+        // Now a fresh post-action sample arrives with active VPN ("info" severity, healthy)
+        var vpnHealthySample = MonitorSample()
+        vpnHealthySample.seq = 11
+        vpnHealthySample.link.up = true
+        vpnHealthySample.status.measurement = "measured"
+        vpnHealthySample.status.severity = "info"
+        vpnHealthySample.status.rules = ["VPN-1"]
+        vpnHealthySample.internet.rttAvgMs = 24.0
+        coord.handleSample(vpnHealthySample)
+
+        #expect(coord.recoveryVerification?.isRecovered == true)
+        coord.dismissRecoveryVerification()
     }
 }
