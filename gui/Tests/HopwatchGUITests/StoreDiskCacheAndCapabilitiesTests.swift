@@ -103,7 +103,9 @@ import Testing
     }
 
     @Test func diagnosticThresholdsSyncFromCapabilitiesAndMatchBundledCLI() throws {
-        defer { DiagnosticThresholds.shared.reset() }
+        // Test apply()/reset() on an isolated instance so parallel tests reading
+        // `DiagnosticThresholds.shared` are never racing on mutated global state.
+        let isolated = DiagnosticThresholds()
 
         let customJSON = """
         {
@@ -125,20 +127,23 @@ import Testing
         """.data(using: .utf8)!
 
         let caps = try JSONDecoder().decode(CLICapabilities.self, from: customJSON)
-        DiagnosticThresholds.shared.apply(caps.thresholds)
+        isolated.apply(caps.thresholds)
 
-        #expect(SuitabilityEngine.Cutoff.lossWarnPct == 12.0)
-        #expect(SuitabilityEngine.Cutoff.lossCritPct == 25.0)
-        #expect(SuitabilityEngine.Cutoff.jitterWarnMs == 40.0)
-        #expect(SuitabilityEngine.Cutoff.mtuStandard == 1380)
-        #expect(SuitabilityEngine.Cutoff.snrLowDb == 18)
-        #expect(HopAttributionResolver.weakWifiSignalDBm == -78)
+        #expect(isolated.lossWarnPct == 12.0)
+        #expect(isolated.lossCritPct == 25.0)
+        #expect(isolated.jitterWarnMs == 40.0)
+        #expect(isolated.mtuStandard == 1380)
+        #expect(isolated.snrLowDb == 18)
+        #expect(isolated.wifiRssiWeakDbm == -78)
+        #expect(isolated.wifiTxCollapseMbps == 48)
+        #expect(isolated.bufferbloatBMs == 35)
+        #expect(isolated.bufferbloatCMs == 75)
 
-        DiagnosticThresholds.shared.reset()
-        #expect(SuitabilityEngine.Cutoff.lossWarnPct == 10.0)
-        #expect(HopAttributionResolver.weakWifiSignalDBm == -75)
+        isolated.reset()
+        #expect(isolated.lossWarnPct == 10.0)
+        #expect(isolated.wifiRssiWeakDbm == -75)
 
-        // Parity against repo bin/hopwatch --capabilities when present
+        // Parity against repo bin/hopwatch --capabilities when present (read-only on .shared)
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()

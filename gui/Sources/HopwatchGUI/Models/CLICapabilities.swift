@@ -135,7 +135,7 @@ final class DiagnosticThresholds: @unchecked Sendable {
     private let lock = NSLock()
     private var active = CLICapabilities.Thresholds()
 
-    private init() {}
+    init() {}
 
     func apply(_ thresholds: CLICapabilities.Thresholds?) {
         lock.lock()
