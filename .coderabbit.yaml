@@ -25,8 +25,11 @@ reviews:
     - path: "gui/Sources/**"
       instructions: |
         - Focus on security (code-signing/checksum verification, command injection, privacy redaction), concurrency/cancellation races, state leaks across network changes, and WCAG AA contrast.
-        - GUI tests run on stock macOS CI runners without Homebrew Bash 5 installed; flag tests that hard-fail when bin/hopwatch exits 3.
         - The CLI (lib/thresholds.sh + --capabilities) is the single source of truth for diagnostic cutoffs; avoid suggesting hardcoded threshold duplication.
+    - path: "gui/Tests/**"
+      instructions: |
+        - GUI tests run on stock macOS CI runners without Homebrew Bash 5 installed; flag tests that hard-fail when bin/hopwatch exits 3.
+        - Swift Testing runs suites in parallel; flag tests that mutate shared global singletons (e.g., DiagnosticThresholds.shared) without isolation.
     - path: "CHANGELOG.md"
       instructions: |
         - CHANGELOG.md feeds GitHub Releases and the in-app What's New dialog directly.
