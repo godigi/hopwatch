@@ -220,5 +220,73 @@ struct NetworkEventTests {
         #expect(store.exportCSV().components(separatedBy: .newlines).count == 1)
         try? FileManager.default.removeItem(at: tempDir)
     }
+
+    // MARK: - Activity Feed Filter Chips, Daily Summary & Routine Grouping (V2)
+
+    @Test func activityFilterModesDailySummaryAndRoutineCollapse() {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let yesterday = now.addingTimeInterval(-86_400)
+
+        let incident1 = ActivityEntry(
+            id: "inc-1", kind: "rule-fired", summary: "Severe internet packet loss",
+            ruleID: "L1", latest: now.addingTimeInterval(-600), earliest: now.addingTimeInterval(-1200),
+            occurrences: 2, totalDuration: 600, isOngoing: false, durationIsLowerBound: false
+        )
+        let incident2 = ActivityEntry(
+            id: "inc-2", kind: "rule-fired", summary: "Router packet loss",
+            ruleID: "G2", latest: now.addingTimeInterval(-300), earliest: now.addingTimeInterval(-540),
+            occurrences: 1, totalDuration: 240, isOngoing: false, durationIsLowerBound: false
+        )
+        let yesterdayIncident = ActivityEntry(
+            id: "inc-old", kind: "rule-fired", summary: "Old DNS issue",
+            ruleID: "D1", latest: yesterday, earliest: yesterday,
+            occurrences: 1, totalDuration: 120, isOngoing: false, durationIsLowerBound: false
+        )
+        let repair = ActivityEntry(
+            id: "rep-1", kind: "repair", summary: "Reconnected Wi-Fi",
+            ruleID: "WJ-1", latest: now.addingTimeInterval(-200), earliest: now.addingTimeInterval(-200),
+            occurrences: 1, totalDuration: nil, isOngoing: false, durationIsLowerBound: false
+        )
+        let routine1 = ActivityEntry(
+            id: "rt-1", kind: "wifi-roamed", summary: "Wi-Fi roamed to stronger AP",
+            ruleID: nil, latest: now.addingTimeInterval(-120), earliest: now.addingTimeInterval(-120),
+            occurrences: 1, totalDuration: nil, isOngoing: false, durationIsLowerBound: false
+        )
+        let routine2 = ActivityEntry(
+            id: "rt-2", kind: "public-ip-changed", summary: "Public IP changed",
+            ruleID: nil, latest: now.addingTimeInterval(-60), earliest: now.addingTimeInterval(-60),
+            occurrences: 1, totalDuration: nil, isOngoing: false, durationIsLowerBound: false
+        )
+
+        let isIssue: (ActivityEntry) -> Bool = { $0.kind == "rule-fired" }
+        let entries = [incident1, routine1, routine2, repair, incident2, yesterdayIncident]
+
+        #expect(ActivityView.filter(entries, mode: .incidents, isIssue: isIssue).map(\.id) == ["inc-1", "inc-2", "inc-old"])
+        #expect(ActivityView.filter(entries, mode: .repairs, isIssue: isIssue).map(\.id) == ["rep-1"])
+        #expect(ActivityView.filter(entries, mode: .all, isIssue: isIssue).count == 6)
+
+        // Daily summary counts only today's incidents & repairs and formats degraded minutes (600+240 = 840s = 14m)
+        let summary = ActivityView.dailySummary(entries: entries, now: now, isIssue: isIssue)
+        #expect(summary.incidentCount == 2)
+        #expect(summary.repairCount == 1)
+        #expect(summary.totalDegradedSeconds == 840)
+        #expect(summary.text == "2 incidents · 14m degraded today · 1 repair")
+
+        let cleanSummary = ActivityView.dailySummary(entries: [routine1, routine2], now: now, isIssue: isIssue)
+        #expect(!cleanSummary.hasIncidents)
+        #expect(cleanSummary.text == "No incidents today · Quiet connection")
+
+        // Collapsing consecutive routine runs groups routine1+routine2 while leaving incidents and repairs ungrouped
+        let collapsed = ActivityView.collapseRoutineRuns([incident1, routine1, routine2, repair, routine1], isIssue: isIssue)
+        #expect(collapsed.count == 4)
+        if case .single(let first) = collapsed[0] { #expect(first.id == "inc-1") } else { Issue.record("Expected single incident") }
+        if case .routineGroup(_, let grouped) = collapsed[1] {
+            #expect(grouped.map(\.id) == ["rt-1", "rt-2"])
+        } else {
+            Issue.record("Expected routineGroup for 2 consecutive routine entries")
+        }
+        if case .single(let rep) = collapsed[2] { #expect(rep.id == "rep-1") } else { Issue.record("Expected single repair") }
+        if case .single(let trailing) = collapsed[3] { #expect(trailing.id == "rt-1") } else { Issue.record("Expected single trailing routine entry") }
+    }
 }
 
