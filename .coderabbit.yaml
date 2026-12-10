@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  review_status: true
+  commit_status: true
+  collapse_walkthrough: true
+  # Keep reviews non-blocking so subjective nitpicks never deadlock merges;
+  # AGENTS.md Section 3a requires agents to read and triage all comments before
+  # enabling auto-merge.
+  request_changes_workflow: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+  path_instructions:
+    - path: "lib/**"
+      instructions: |
+        - All numeric diagnostic thresholds live in lib/thresholds.sh; flag hardcoded cutoffs in other Bash/Python files.
+        - Scripts run under Bash 5+ on macOS with BSD awk/sed; flag GNU-only awk/sed flags (e.g., IGNORECASE=1, sed -i without suffix).
+        - Preserve IPv6 literal and link-local scoped (%iface) address handling.
+    - path: "gui/Sources/**"
+      instructions: |
+        - Focus on security (code-signing/checksum verification, command injection, privacy redaction), concurrency/cancellation races, state leaks across network changes, and WCAG AA contrast.
+        - The CLI (lib/thresholds.sh + --capabilities) is the single source of truth for diagnostic cutoffs; avoid suggesting hardcoded threshold duplication.
+    - path: "gui/Tests/**"
+      instructions: |
+        - GUI tests run on stock macOS CI runners without Homebrew Bash 5 installed; flag tests that shell out to bin/hopwatch without checking for Bash 5 availability first (do not blanket-skip all exit-3 failures, since Python helper errors also exit 3).
+        - Swift Testing runs suites in parallel; flag tests that mutate shared global singletons (e.g., DiagnosticThresholds.shared) without isolation.
+    - path: "CHANGELOG.md"
+      instructions: |
+        - CHANGELOG.md feeds GitHub Releases and the in-app What's New dialog directly.
+        - Keep entries concise, plain-English, and user-facing (no lists of source filenames, Swift/Python classes, or internal rule IDs).
