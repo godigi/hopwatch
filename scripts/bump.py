@@ -70,9 +70,9 @@ def get_commits_since_tag(tag: str | None) -> list[str]:
 
 def get_commit_bodies_since_tag(tag: str | None) -> list[str]:
     if tag:
-        cmd = ["git", "log", "--no-merges", f"{tag}..HEAD", "--format=%B%x1e"]
+        cmd = ["git", "log", f"{tag}..HEAD", "--format=%B%x1e"]
     else:
-        cmd = ["git", "log", "--no-merges", "--format=%B%x1e"]
+        cmd = ["git", "log", "--format=%B%x1e"]
     output = run_cmd(cmd, check=False)
     if not output:
         return []
@@ -271,7 +271,11 @@ def update_changelog(
         for c in commits:
             parts = c.split(" ", 1)
             msg = parts[1] if len(parts) > 1 else c
-            if (
+            is_breaking_subject = (
+                "BREAKING CHANGE" in msg
+                or re.search(r"^[a-zA-Z]+(\([^\)]+\))?!:", msg) is not None
+            )
+            if not is_breaking_subject and (
                 msg.startswith("chore(release):")
                 or _MERGE_COMMIT_RE.match(msg)
                 or _NON_RELEASABLE_RE.match(msg)
@@ -321,14 +325,14 @@ def main() -> int:
     current_version = get_current_version(repo_root)
     latest_tag = get_latest_tag()
     commits = get_commits_since_tag(latest_tag)
+    bodies = get_commit_bodies_since_tag(latest_tag)
 
-    if not commits and args.type == "auto":
+    if not commits and not bodies and args.type == "auto":
         print(f"No commits since {latest_tag or current_version}. Already up to date.")
         return 0
 
     bump_type = args.type
     if bump_type == "auto":
-        bodies = get_commit_bodies_since_tag(latest_tag)
         if args.ci and not has_releasable_commits(commits, bodies=bodies):
             print(
                 f"Only internal commits (ci/docs/chore/test/style/build) since "

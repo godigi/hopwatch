@@ -280,6 +280,24 @@ assert "Merge pull request" not in text
 assert "chore(ci,docs):" not in text
 assert "Maintenance & Stability" in text
 PY
+
+    git checkout -q -b chore/breaking-merge
+    echo "breaking" > BREAKING.md
+    git add BREAKING.md
+    git commit -q -m "chore: internal prep"
+    git checkout -q main
+    git merge -q --no-ff chore/breaking-merge -m "$(printf 'Merge pull request #28 from godigi/chore/breaking-merge\n\nBREAKING CHANGE: drop legacy flag')"
+
+    python3 -I - "$REPO/scripts/bump.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("bump", sys.argv[1])
+bump = importlib.util.module_from_spec(spec); spec.loader.exec_module(bump)
+
+commits = bump.get_commits_since_tag("v1.0.0")
+bodies = bump.get_commit_bodies_since_tag("v1.0.0")
+assert bump.has_releasable_commits(commits, bodies=bodies), "breaking merge body must trigger release"
+assert bump.detect_bump_type(commits, bodies=bodies) == "major"
+PY
   )
   rm -rf "$tmp"
 }
