@@ -59,9 +59,9 @@ def get_latest_tag() -> str | None:
 
 def get_commits_since_tag(tag: str | None) -> list[str]:
     if tag:
-        cmd = ["git", "log", f"{tag}..HEAD", "--oneline"]
+        cmd = ["git", "log", "--no-merges", f"{tag}..HEAD", "--oneline"]
     else:
-        cmd = ["git", "log", "--oneline"]
+        cmd = ["git", "log", "--no-merges", "--oneline"]
     output = run_cmd(cmd, check=False)
     if not output:
         return []
@@ -84,15 +84,20 @@ _NON_RELEASABLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MERGE_COMMIT_RE = re.compile(
+    r"^Merge (?:pull request #\d+|branch |remote-tracking branch |tag )",
+    re.IGNORECASE,
+)
+
 
 def has_releasable_commits(commits: list[str], bodies: list[str] | None = None) -> bool:
     """Return True if at least one commit warrants a public release in CI mode.
 
     Purely internal commits (`ci:`, `docs:`, `chore:`, `test:`, `style:`, `build:`)
-    without a breaking-change marker do not cut a public release on their own, so
-    the GitHub Releases page stays focused on user-facing changes. Any `feat:`,
-    `fix:`, `perf:`, `refactor:`, `revert:`, breaking change, or non-prefixed
-    commit still triggers a release.
+    and merge commits without a breaking-change marker do not cut a public release
+    on their own, so the GitHub Releases page stays focused on user-facing changes.
+    Any `feat:`, `fix:`, `perf:`, `refactor:`, `revert:`, breaking change, or
+    other non-prefixed commit still triggers a release.
     """
     for body in (bodies or []):
         if re.search(r"(?m)^BREAKING[ -]CHANGE:", body):
@@ -103,6 +108,8 @@ def has_releasable_commits(commits: list[str], bodies: list[str] | None = None) 
         subject = parts[1] if len(parts) > 1 else commit
         if "BREAKING CHANGE" in subject or re.search(r"^[a-zA-Z]+(\([^\)]+\))?!:", subject):
             return True
+        if _MERGE_COMMIT_RE.match(subject):
+            continue
         if not _NON_RELEASABLE_RE.match(subject):
             return True
 
@@ -264,14 +271,27 @@ def update_changelog(
         for c in commits:
             parts = c.split(" ", 1)
             msg = parts[1] if len(parts) > 1 else c
-            if not msg.startswith("chore(release):"):
-                commit_bullets.append(f"- {msg}")
+            is_breaking_subject = (
+                "BREAKING CHANGE" in msg
+                or re.search(r"^[a-zA-Z]+(\([^\)]+\))?!:", msg) is not None
+            )
+            if not is_breaking_subject and (
+                msg.startswith("chore(release):")
+                or _MERGE_COMMIT_RE.match(msg)
+                or _NON_RELEASABLE_RE.match(msg)
+            ):
+                continue
+            commit_bullets.append(f"- {msg}")
 
-        bullets_str = "\n".join(commit_bullets) if commit_bullets else "- Miscellaneous maintenance."
+        bullets_str = (
+            "\n".join(commit_bullets)
+            if commit_bullets
+            else "- **Maintenance & Stability**: General maintenance and stability improvements."
+        )
         replacement = (
             f"## [Unreleased]\n\n"
             f"## [{next_version}] - {today}\n\n"
-            f"### Changes\n\n"
+            f"### Changed\n\n"
             f"{bullets_str}\n\n"
         )
 
@@ -305,14 +325,14 @@ def main() -> int:
     current_version = get_current_version(repo_root)
     latest_tag = get_latest_tag()
     commits = get_commits_since_tag(latest_tag)
+    bodies = get_commit_bodies_since_tag(latest_tag)
 
-    if not commits and args.type == "auto":
+    if not commits and not bodies and args.type == "auto":
         print(f"No commits since {latest_tag or current_version}. Already up to date.")
         return 0
 
     bump_type = args.type
     if bump_type == "auto":
-        bodies = get_commit_bodies_since_tag(latest_tag)
         if args.ci and not has_releasable_commits(commits, bodies=bodies):
             print(
                 f"Only internal commits (ci/docs/chore/test/style/build) since "

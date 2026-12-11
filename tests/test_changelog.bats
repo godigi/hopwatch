@@ -220,12 +220,14 @@ spec = importlib.util.spec_from_file_location("bump", sys.argv[1])
 bump = importlib.util.module_from_spec(spec); spec.loader.exec_module(bump)
 
 assert not bump.has_releasable_commits([
+    "abc1234 Merge pull request #27 from godigi/chore/pr-review-triage-gate",
     "abc1234 ci: bump shellcheck timeout",
     "def5678 docs: update README badges",
     "1112222 chore(deps): update actions/checkout",
     "3334444 test: add changelog guard",
 ])
 assert bump.has_releasable_commits([
+    "abc1234 Merge pull request #28 from godigi/fix/captive-portal",
     "abc1234 ci: bump shellcheck timeout",
     "def5678 fix: prevent false captive portal alert",
 ])
@@ -236,6 +238,68 @@ assert bump.has_releasable_commits([
     "abc1234 chore!: drop macOS 13 support",
 ])
 PY
+}
+
+@test "bump.py ignores merge commits in git history and strips internal commits from fallback notes" {
+  local tmp
+  tmp="$(mktemp -d)"
+  (
+    cd "$tmp"
+    git init -q -b main
+    git config user.email "test@example.com"
+    git config user.name "Test"
+    printf '# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n\n### Added\n- Initial release.\n\n[Unreleased]: https://github.com/godigi/hopwatch/compare/v1.0.0...HEAD\n[1.0.0]: https://github.com/godigi/hopwatch/releases/tag/v1.0.0\n' > CHANGELOG.md
+    git add CHANGELOG.md
+    git commit -q -m "feat: initial release"
+    git tag v1.0.0
+
+    git checkout -q -b chore/internal-pr
+    echo "docs" > NOTES.md
+    git add NOTES.md
+    git commit -q -m "chore(ci,docs): internal workflow update"
+    git checkout -q main
+    git merge -q --no-ff chore/internal-pr -m "Merge pull request #27 from godigi/chore/internal-pr"
+
+    python3 -I - "$REPO/scripts/bump.py" "$tmp" <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("bump", sys.argv[1])
+bump = importlib.util.module_from_spec(spec); spec.loader.exec_module(bump)
+
+commits = bump.get_commits_since_tag("v1.0.0")
+bodies = bump.get_commit_bodies_since_tag("v1.0.0")
+assert len(commits) == 1, f"expected 1 non-merge commit, got {commits}"
+assert not bump.has_releasable_commits(commits, bodies=bodies), f"should skip CI release for {commits}"
+
+bump.update_changelog(sys.argv[2], "1.0.1", "1.0.0", [
+    "aaaa111 Merge pull request #27 from godigi/chore/internal-pr",
+    "bbbb222 chore(ci,docs): internal workflow update",
+])
+with open(os.path.join(sys.argv[2], "CHANGELOG.md"), encoding="utf-8") as f:
+    text = f.read()
+assert "Merge pull request" not in text
+assert "chore(ci,docs):" not in text
+assert "Maintenance & Stability" in text
+PY
+
+    git checkout -q -b chore/breaking-merge
+    echo "breaking" > BREAKING.md
+    git add BREAKING.md
+    git commit -q -m "chore: internal prep"
+    git checkout -q main
+    git merge -q --no-ff chore/breaking-merge -m "$(printf 'Merge pull request #28 from godigi/chore/breaking-merge\n\nBREAKING CHANGE: drop legacy flag')"
+
+    python3 -I - "$REPO/scripts/bump.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("bump", sys.argv[1])
+bump = importlib.util.module_from_spec(spec); spec.loader.exec_module(bump)
+
+commits = bump.get_commits_since_tag("v1.0.0")
+bodies = bump.get_commit_bodies_since_tag("v1.0.0")
+assert bump.has_releasable_commits(commits, bodies=bodies), "breaking merge body must trigger release"
+assert bump.detect_bump_type(commits, bodies=bodies) == "major"
+PY
+  )
+  rm -rf "$tmp"
 }
 
 @test "every released version's section actually has notes" {
