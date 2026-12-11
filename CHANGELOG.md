@@ -10,12 +10,8 @@ Releases before 1.16.2 are archived in [docs/CHANGELOG-archive.md](docs/CHANGELO
 
 ## [1.26.1] - 2026-12-10
 
-### Changes
-
-- Merge pull request #27 from godigi/chore/pr-review-triage-gate
-- chore(ci,docs): refine CodeRabbit check verification and Bash 5 test guidance
-- chore(ci,docs): address CodeRabbit review on PR triage gate and .coderabbit.yaml
-- chore(ci,docs): add PR CodeRabbit triage gate to AGENTS.md and repo .coderabbit.yaml
+### Changed
+- **Internal Maintenance**: Routine repository and release-automation updates with no user-facing changes from v1.26.0.
 
 ## [1.26.0] - 2026-12-10
 
