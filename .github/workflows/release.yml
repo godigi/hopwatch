@@ -71,7 +71,7 @@ jobs:
       # artefacts from that tree's HOPWATCH_VERSION, so any merge that landed
       # between the tag and this run would fail packaging or ship the wrong
       # build. That window is wider on the dispatch path.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
