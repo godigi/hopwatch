@@ -48,7 +48,7 @@ enum CrashReporter {
         }
     }
 
-    /// Strips local usernames and user home directory paths from crash payloads.
+    /// Redacts home paths in crash messages and drops unstructured exception data.
     static func sanitize(event: Event) -> Event {
         let username = NSUserName()
         let homeDir = NSHomeDirectory()
@@ -62,9 +62,12 @@ enum CrashReporter {
             event.message = SentryMessage(formatted: redact(msg.formatted))
         }
 
+        event.context?["user info"] = nil
+
         if let exceptions = event.exceptions {
             for exc in exceptions {
                 exc.value = exc.value.map(redact)
+                exc.mechanism?.data = nil
             }
         }
 
