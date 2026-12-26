@@ -64,7 +64,7 @@ enum CrashReporter {
 
         if let exceptions = event.exceptions {
             for exc in exceptions {
-                exc.value = redact(exc.value)
+                exc.value = exc.value.map(redact)
             }
         }
 

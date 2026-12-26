@@ -1,12 +1,10 @@
 name: shellcheck
 
-# Runs on a self-hosted runner (on prod1) — see godigi/vps2's
-# deploy/gha-runners/README.md. ludeeus/action-shellcheck is a Docker-based
-# action; running it would need the runner user in the `docker` group, which
-# is root-equivalent. shellcheck is pre-installed on the runner host, so call
-# it directly instead. bin/hopwatch is extensionless (bash shebang, no .sh
-# suffix) and would not be caught by a bare `*.sh` glob — same detection gap
-# the previous action's shebang-scanning covered; listed explicitly here.
+# GitHub-hosted on purpose: this repo is public, so a pull request from an
+# outsider must never run on our own machines (and hosted minutes are free
+# here). shellcheck is preinstalled on ubuntu-latest. bin/hopwatch is
+# extensionless (bash shebang, no .sh suffix), so a bare `*.sh` glob would miss
+# it; it is listed explicitly below.
 on:
   push:
     branches: [main]
@@ -18,11 +16,10 @@ concurrency:
 
 jobs:
   shellcheck:
-    runs-on: self-hosted
-    # The limit includes the prod1 CI slot wait (up to 45 min).
-    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run shellcheck
         env:
           SHELLCHECK_OPTS: -x

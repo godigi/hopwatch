@@ -29,7 +29,7 @@ struct CrashReporterTests {
         event.message = SentryMessage(formatted: "Crash while loading \(homeDir)/secret.json for \(username)")
 
         let exception = Exception(value: "Failed at \(homeDir)/App/main.swift", type: "Crash")
-        event.exceptions = [exception]
+        event.exceptions = [exception, Exception(value: nil, type: "Missing reason")]
 
         let breadcrumb = Breadcrumb(level: .info, category: "file")
         breadcrumb.message = "Opened \(homeDir)/Documents/file.txt"
@@ -40,8 +40,11 @@ struct CrashReporterTests {
         #expect(sanitized.message?.formatted.contains(homeDir) == false)
         #expect(sanitized.message?.formatted.contains("/Users/<redacted>") == true)
 
-        #expect(sanitized.exceptions?.first?.value.contains(homeDir) == false)
-        #expect(sanitized.exceptions?.first?.value.contains("/Users/<redacted>") == true)
+        #expect(sanitized.exceptions?.first?.value?.contains(homeDir) == false)
+        #expect(sanitized.exceptions?.first?.value?.contains("/Users/<redacted>") == true)
+
+        #expect(sanitized.exceptions?.last?.type == "Missing reason")
+        #expect(sanitized.exceptions?.last?.value == nil)
 
         #expect(sanitized.breadcrumbs?.first?.message?.contains(homeDir) == false)
         #expect(sanitized.breadcrumbs?.first?.message?.contains("/Users/<redacted>") == true)
