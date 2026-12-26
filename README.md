@@ -443,7 +443,7 @@ Charts draw gaps as gaps. The monitor pauses for system sleep, for display sleep
 
 **Signing.** `make identity` creates a stable self-signed identity in your keychain (one interactive keychain prompt). This matters more than it sounds: macOS keys permission grants to the code signature, and `codesign -s -` produces a new one on every rebuild — which would re-prompt not only for Location but for **Notifications**, the permission the alert engine depends on. Without the identity the build still works, signs ad-hoc, and says so.
 
-Requires macOS 14+ and the Command Line Tools (no Xcode needed).
+Requires macOS 14+. Building the app from source requires Command Line Tools with Swift 6 or later.
 
 ## JSON mode & scripting
 
